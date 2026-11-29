@@ -308,12 +308,12 @@ async function submitChangePassword() {
 
     try {
         var token = localStorage.getItem('abct_token');
+        var pwHeaders = { 'Content-Type': 'application/json' };
+        if (token) pwHeaders['Authorization'] = 'Bearer ' + token;
         var resp = await fetch('/auth/change-password', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + token
-            },
+            credentials: 'same-origin',
+            headers: pwHeaders,
             body: JSON.stringify({ current_password: current, new_password: newPw })
         });
         var data = await resp.json();

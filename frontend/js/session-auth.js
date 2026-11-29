@@ -18,6 +18,7 @@ let authCheckEnabled = true;  // Can be disabled via backend config
  * @returns {Promise<Response>} Fetch response
  */
 async function authFetch(url, options = {}) {
+    options.credentials = options.credentials || 'same-origin';
     const token = localStorage.getItem('abct_token');
     if (token) {
         options.headers = {
@@ -35,21 +36,15 @@ async function authFetch(url, options = {}) {
  * @returns {Promise<boolean>} True if authenticated, false otherwise
  */
 async function checkAuth(redirectPath) {
-    // Get token from localStorage
-    const token = localStorage.getItem('abct_token');
-
-    if (!token) {
-        redirectToLogin(redirectPath);
-        return false;
-    }
+    // Verify via HttpOnly session cookie (with optional legacy localStorage Bearer upgrade)
+    const legacyToken = localStorage.getItem('abct_token');
 
     try {
-        // Verify token with backend
-        const response = await fetch('/auth/verify?token=' + encodeURIComponent(token), {
+        const headers = legacyToken ? { 'Authorization': `Bearer ${legacyToken}` } : {};
+        const response = await fetch('/auth/verify', {
             method: 'GET',
-            headers: {
-                'Authorization': `Bearer ${token}`
-            }
+            credentials: 'same-origin',
+            headers
         });
 
         if (!response.ok) {
@@ -67,8 +62,11 @@ async function checkAuth(redirectPath) {
             return false;
         }
 
-        // Token is valid. Cache identity from the server so the avatar never
-        // depends on the login page having stored it.
+        // Session is valid and backed by HttpOnly cookie — scrub any legacy localStorage token
+        if (legacyToken) {
+            localStorage.removeItem('abct_token');
+        }
+        // Cache non-sensitive display identity from the server
         if (data.username) {
             localStorage.setItem('abct_username', data.username);
         }
@@ -106,16 +104,14 @@ async function logout() {
     const token = localStorage.getItem('abct_token');
 
     try {
-        // Notify backend of logout
-        if (token) {
-            await fetch('/auth/logout', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ token })
-            });
-        }
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        await fetch('/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify(token ? { token } : {})
+        });
     } catch (error) {
         console.error('Logout error:', error);
     }
@@ -246,11 +242,9 @@ document.addEventListener('click', function(event) {
 async function initAuth() {
     // Check if we're on the login page
     if (window.location.pathname === '/login.html') {
-        // If already logged in, redirect to dashboard
-        const token = localStorage.getItem('abct_token');
-        if (token) {
+        if (!window.location.search.includes('logout=1')) {
             try {
-                const response = await fetch('/auth/verify?token=' + encodeURIComponent(token));
+                const response = await fetch('/auth/verify', { credentials: 'same-origin' });
                 const data = await response.json();
                 if (data.valid) {
                     window.location.href = '/';
@@ -427,12 +421,12 @@ async function submitPasswordChange() {
 
     try {
         const token = localStorage.getItem('abct_token');
+        const pwHeaders = { 'Content-Type': 'application/json' };
+        if (token) pwHeaders['Authorization'] = `Bearer ${token}`;
         const response = await fetch('/auth/change-password', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-            },
+            credentials: 'same-origin',
+            headers: pwHeaders,
             body: JSON.stringify({
                 current_password: currentPassword,
                 new_password: newPassword

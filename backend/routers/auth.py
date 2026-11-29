@@ -23,7 +23,7 @@ import secrets
 import bcrypt
 from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Depends, Response, Header
+from fastapi import APIRouter, Body, Cookie, HTTPException, Depends, Response, Header
 from pydantic import BaseModel
 import aiosqlite
 from starlette.requests import Request as StarletteRequest
@@ -39,7 +39,8 @@ except ImportError:
 # Initialize auth_utils with session store
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import auth_utils
-from database import create_session, get_session, delete_session, cleanup_expired_sessions, renew_session
+from auth_utils import SESSION_COOKIE_NAME, extract_session_token
+from database import connect_db, create_session, get_session, delete_session, cleanup_expired_sessions, renew_session
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
@@ -68,10 +69,31 @@ class LoginResponse(BaseModel):
     should_change_password: bool = False
 
 
+class LogoutRequest(BaseModel):
+    """Optional JSON body for legacy logout callers"""
+    token: Optional[str] = None
+
+
 class ChangePasswordRequest(BaseModel):
     """Change password request model"""
     current_password: str
     new_password: str
+
+
+def _set_session_cookie(request: StarletteRequest, response: Response, token: str) -> None:
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TIMEOUT_MINUTES * 60,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
 
 
 class TokenVerifyResponse(BaseModel):
@@ -86,7 +108,7 @@ async def init_auth_tables():
     import logging
     logger = logging.getLogger(__name__)
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Users table
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -192,7 +214,7 @@ async def verify_password(username: str, password: str) -> bool:
     Returns:
         True if credentials are valid, False otherwise
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         async with db.execute(
             "SELECT password_hash FROM users WHERE username = ?",
             (username,)
@@ -219,7 +241,7 @@ async def update_password(username: str, new_password: str) -> bool:
     """
     password_hash = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt())
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "UPDATE users SET password_hash = ?, updated_at = ? WHERE username = ?",
             (password_hash.decode('utf-8'), datetime.utcnow(), username)
@@ -258,8 +280,8 @@ async def login(request: StarletteRequest, response: Response, login_data: Login
     Returns:
         LoginResponse with success status and session token
     """
-    # Clean expired sessions from database
-    await cleanup_expired_sessions()
+    # Force expired-session cleanup on explicit login events
+    await cleanup_expired_sessions(force=True)
 
     # Verify credentials
     if not await verify_password(login_data.username, login_data.password):
@@ -271,7 +293,7 @@ async def login(request: StarletteRequest, response: Response, login_data: Login
     # Get user details including ID and is_demo
     is_demo = False
     user_id = None
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         async with db.execute(
             "SELECT id, is_demo FROM users WHERE username = ?",
             (login_data.username,)
@@ -282,9 +304,10 @@ async def login(request: StarletteRequest, response: Response, login_data: Login
                 if row[1]:  # is_demo is True/1
                     is_demo = True
 
-    # Create session token and store in database
+    # Create session token, store in database, and issue HttpOnly browser cookie
     token = create_session_token()
     await create_session(token, login_data.username, user_id, is_demo, SESSION_TIMEOUT_MINUTES)
+    _set_session_cookie(request, response, token)
 
     return LoginResponse(
         success=True,
@@ -295,25 +318,19 @@ async def login(request: StarletteRequest, response: Response, login_data: Login
 
 
 @router.get("/verify", response_model=TokenVerifyResponse)
-async def verify_token(token: Optional[str] = None):
-    """
-    Verify session token validity.
-
-    Args:
-        token: Session token from Authorization header (Bearer token)
-
-    Returns:
-        TokenVerifyResponse with validity status and username
-    """
-    if not token:
+async def verify_token(
+    request: StarletteRequest,
+    response: Response,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    session_cookie: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
+):
+    """Verify session token validity from Bearer header, HttpOnly cookie, or query parameter."""
+    q_tok = token[7:].strip() if (token and token.startswith("Bearer ")) else token
+    resolved = extract_session_token(authorization, session_cookie, query_token=q_tok)
+    if not resolved:
         return TokenVerifyResponse(valid=False)
-
-    # Remove "Bearer " prefix if present
-    if token.startswith("Bearer "):
-        token = token[7:]
-
-    # Clean expired sessions from database
-    await cleanup_expired_sessions()
+    token = resolved
 
     # Check if token exists and is valid in database
     session_data = await get_session(token)
@@ -333,6 +350,10 @@ async def verify_token(token: Optional[str] = None):
     remaining = (expires_at - datetime.utcnow()).total_seconds() / 60
     if remaining < SESSION_TIMEOUT_MINUTES / 2:
         await renew_session(token, SESSION_TIMEOUT_MINUTES)
+        _set_session_cookie(request, response, token)
+    elif not session_cookie:
+        # Seamless upgrade: browser had a valid legacy localStorage token -> issue HttpOnly cookie now
+        _set_session_cookie(request, response, token)
 
     return TokenVerifyResponse(
         valid=True,
@@ -342,42 +363,32 @@ async def verify_token(token: Optional[str] = None):
 
 
 @router.post("/logout")
-async def logout(token: Optional[str] = None):
-    """
-    Logout endpoint - invalidate session token.
-
-    Args:
-        token: Session token to invalidate
-
-    Returns:
-        Success message
-    """
-    if token:
-        await delete_session(token)
-
+async def logout(
+    response: Response,
+    token: Optional[str] = None,
+    body: Optional[LogoutRequest] = Body(None),
+    authorization: Optional[str] = Header(None),
+    session_cookie: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
+):
+    """Invalidate session token from Bearer header, HttpOnly cookie, JSON body, or query parameter."""
+    body_tok = body.token if body else None
+    resolved = extract_session_token(authorization, session_cookie, query_token=(token or body_tok))
+    if resolved:
+        await delete_session(resolved)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return {"success": True, "message": "Logged out successfully"}
 
 
 @router.post("/change-password")
 async def change_password(
     request: ChangePasswordRequest,
-    authorization: Optional[str] = Header(None)
+    authorization: Optional[str] = Header(None),
+    session_cookie: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
 ):
-    """
-    Change password endpoint - allows authenticated users to change their password.
-
-    Args:
-        request: Current password and new password
-        authorization: Bearer token from Authorization header
-
-    Returns:
-        Success message
-    """
-    # Verify user is authenticated
-    if not authorization or not authorization.startswith("Bearer "):
+    """Change password endpoint - accepts Bearer header or HttpOnly session cookie."""
+    token = extract_session_token(authorization, session_cookie)
+    if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
-
-    token = authorization[7:]
     session_data = await get_session(token)
 
     if not session_data:
@@ -399,7 +410,7 @@ async def change_password(
     # Update password
     password_hash = bcrypt.hashpw(request.new_password.encode('utf-8'), bcrypt.gensalt())
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "UPDATE users SET password_hash = ?, password_changed = 1, updated_at = ? WHERE username = ?",
             (password_hash.decode('utf-8'), datetime.utcnow(), username)
@@ -423,7 +434,7 @@ async def auth_status():
     user_count = 0
     session_count = 0
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             # Count users
             async with db.execute("SELECT COUNT(*) FROM users") as cursor:
                 row = await cursor.fetchone()

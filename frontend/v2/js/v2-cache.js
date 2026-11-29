@@ -316,6 +316,6 @@ const V2_FRESHNESS = {
 
 if (typeof document !== 'undefined') {
     document.addEventListener('DOMContentLoaded', function () {
-        if (typeof v2Fetch === 'function' && localStorage.getItem('abct_token')) V2_FRESHNESS.start();
+        if (typeof v2Fetch === 'function' && (localStorage.getItem('abct_username') || localStorage.getItem('abct_token'))) V2_FRESHNESS.start();
     });
 }

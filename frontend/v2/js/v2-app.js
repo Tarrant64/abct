@@ -24,6 +24,7 @@
 const API_BASE = '';
 
 async function v2Fetch(url, options = {}) {
+    options.credentials = options.credentials || 'same-origin';
     const token = localStorage.getItem('abct_token');
     if (token) {
         options.headers = {
@@ -2612,11 +2613,20 @@ function showToast(message, type = 'success', opts = {}) {
 // LOGOUT
 // ============================================================================
 
-function logout() {
+async function logout() {
+    const token = localStorage.getItem('abct_token');
+    try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        await fetch('/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers
+        });
+    } catch (e) { /* best-effort server revocation */ }
     localStorage.removeItem('abct_token');
     localStorage.removeItem('abct_username');
     localStorage.removeItem('is_demo');
-    // Redirect to V2 login if on /next/ path, otherwise V1 login
     if (window.location.pathname.indexOf('/next') === 0) {
         window.location.href = '/next/login?logout=1';
     } else {

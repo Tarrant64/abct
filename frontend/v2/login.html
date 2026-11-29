@@ -109,13 +109,15 @@
             try {
                 const response = await fetch('/auth/login', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username: username, password: password })
                 });
                 const data = await response.json();
 
-                if (data.success && data.token) {
-                    localStorage.setItem('abct_token', data.token);
+                if (data.success) {
+                    // Session token is held in an HttpOnly cookie (never persisted in localStorage)
+                    localStorage.removeItem('abct_token');
                     localStorage.setItem('abct_username', username);
 
                     if (username.toLowerCase() === 'demo') {
@@ -150,10 +152,6 @@
                 e.preventDefault();
                 document.getElementById('username').value = 'demo';
                 document.getElementById('password').value = 'demo';
-            } else if (e.ctrlKey && e.key === 'd') {
-                e.preventDefault();
-                document.getElementById('username').value = 'admin';
-                document.getElementById('password').value = 'satoshi';
             }
         });
 

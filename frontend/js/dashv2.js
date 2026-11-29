@@ -83,12 +83,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        // Verify we have a valid session token
-        const token = localStorage.getItem('abct_token');
-        if (!token) {
-            showLoginRequired();
-            return;
-        }
+        // checkAuth() above already validated the HttpOnly session cookie with /auth/verify
 
         // Get current username for display
         const username = getCurrentUsername();
@@ -269,13 +264,20 @@ function addWidgetToGrid(config) {
     // Widget header
     const headerEl = document.createElement('div');
     headerEl.className = 'widget-header';
-    headerEl.innerHTML = `
-        <div class="widget-title">
-            <span class="widget-icon">${widgetDef.icon}</span>
-            <span>${widgetDef.title}</span>
-        </div>
-        <button class="widget-remove" onclick="removeWidget('${config.id}')"></button>
-    `;
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'widget-title';
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'widget-icon';
+    iconSpan.textContent = widgetDef.icon || '';
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = widgetDef.title || '';
+    titleWrap.appendChild(iconSpan);
+    titleWrap.appendChild(titleSpan);
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'widget-remove';
+    removeBtn.addEventListener('click', () => removeWidget(config.id));
+    headerEl.appendChild(titleWrap);
+    headerEl.appendChild(removeBtn);
 
     // Widget body
     const bodyEl = document.createElement('div');

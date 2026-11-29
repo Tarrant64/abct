@@ -7,7 +7,26 @@ This ensures session state is shared across multiple uvicorn worker processes.
 
 from typing import Optional
 from datetime import datetime
-from fastapi import HTTPException, Header, Query
+from fastapi import Cookie, HTTPException, Header, Query
+
+SESSION_COOKIE_NAME = "abct_session"
+
+
+def extract_session_token(
+    authorization: Optional[str] = None,
+    session_cookie: Optional[str] = None,
+    query_token: Optional[str] = None,
+) -> Optional[str]:
+    """Extract session token from Bearer header (mobile/API), HttpOnly cookie (web), or SSE query."""
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization[7:].strip()
+        if tok and tok != "null":
+            return tok
+    if session_cookie and session_cookie.strip():
+        return session_cookie.strip()
+    if query_token and query_token.strip():
+        return query_token.strip()
+    return None
 import os
 
 
@@ -22,7 +41,10 @@ def is_auth_required() -> bool:
     return require_auth != 'false'
 
 
-async def verify_session(authorization: Optional[str] = Header(None)) -> int:
+async def verify_session(
+    authorization: Optional[str] = Header(None),
+    session_cookie: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
+) -> int:
     """
     Dependency to verify session token for protected endpoints.
 
@@ -49,26 +71,26 @@ async def verify_session(authorization: Optional[str] = Header(None)) -> int:
 
     # If auth not required, still check for a valid session token
     # so demo users get demo data instead of admin data
+    token = extract_session_token(authorization, session_cookie)
+
     if not is_auth_required():
-        if authorization and authorization.startswith("Bearer "):
+        if token:
             try:
                 from database import get_session
-                session_data = await get_session(authorization[7:])
+                session_data = await get_session(token)
                 if session_data:
                     return session_data['user_id']
             except Exception:
                 pass
         return 1  # Default to admin user ID
 
-    # Auth is required - check for token
-    if not authorization or not authorization.startswith("Bearer "):
+    # Auth is required - check for token (Bearer header or HttpOnly session cookie)
+    if not token:
         raise HTTPException(
             status_code=401,
             detail="Not authenticated. Please login.",
             headers={"WWW-Authenticate": "Bearer"}
         )
-
-    token = authorization[7:]  # Remove "Bearer " prefix
 
     # Import database functions here to avoid circular imports
     from database import get_session, delete_session, cleanup_expired_sessions, renew_session
@@ -105,7 +127,10 @@ async def verify_session(authorization: Optional[str] = Header(None)) -> int:
     return session_data['user_id']
 
 
-async def verify_session_optional(authorization: Optional[str] = Header(None)) -> Optional[int]:
+async def verify_session_optional(
+    authorization: Optional[str] = Header(None),
+    session_cookie: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
+) -> Optional[int]:
     """
     Dependency to optionally verify session token.
 
@@ -122,11 +147,9 @@ async def verify_session_optional(authorization: Optional[str] = Header(None)) -
     if not is_auth_required():
         return 1
 
-    # No authorization header provided - return None instead of raising
-    if not authorization or not authorization.startswith("Bearer "):
+    token = extract_session_token(authorization, session_cookie)
+    if not token:
         return None
-
-    token = authorization[7:]  # Remove "Bearer " prefix
 
     try:
         # Import database functions here to avoid circular imports
@@ -150,7 +173,8 @@ async def verify_session_optional(authorization: Optional[str] = Header(None)) -
 
 async def verify_session_sse(
     authorization: Optional[str] = Header(None),
-    token: Optional[str] = Query(None)
+    token: Optional[str] = Query(None),
+    session_cookie: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
 ) -> int:
     """Verify session for SSE endpoints that use EventSource.
     EventSource can't send headers, so also accepts token as query param.
@@ -168,11 +192,7 @@ async def verify_session_sse(
 
     SESSION_LIFETIME_MINUTES = 43200  # 30 days
 
-    actual_token = None
-    if authorization and authorization.startswith("Bearer "):
-        actual_token = authorization[7:]
-    elif token:
-        actual_token = token
+    actual_token = extract_session_token(authorization, session_cookie, query_token=token)
 
     if not actual_token:
         if not is_auth_required():

@@ -347,9 +347,9 @@
 
                 const data = await response.json();
 
-                if (data.success && data.token) {
-                    // Store token in localStorage
-                    localStorage.setItem('abct_token', data.token);
+                if (data.success) {
+                    // Session token is held in an HttpOnly cookie (never persisted in localStorage)
+                    localStorage.removeItem('abct_token');
                     localStorage.setItem('abct_username', username);
 
                     // Check if this is demo account
@@ -390,10 +390,6 @@
                 e.preventDefault();
                 document.getElementById('username').value = 'demo';
                 document.getElementById('password').value = 'demo';
-            } else if (e.ctrlKey && e.key === 'd') {
-                e.preventDefault();
-                document.getElementById('username').value = 'admin';
-                document.getElementById('password').value = 'satoshi';
             }
         });
 
