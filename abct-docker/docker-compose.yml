@@ -5,11 +5,13 @@ services:
       dockerfile: abct-docker/Dockerfile
     container_name: abct-dashboard
     restart: unless-stopped
-    networks:
-      abct_net:
-        ipv4_address: ${ABCT_STATIC_IP:-}
+    ports:
+      - "${ABCT_BIND_HOST:-127.0.0.1}:${ABCT_PORT:-8080}:80"
+    env_file:
+      - path: ../.env
+        required: false
     volumes:
-      # Persist SQLite database
+      # Persist SQLite database and encryption key
       - abct-data:/app/data
     labels:
       - "org.opencontainers.image.title=ABCT - A Better Crypto Tracker"
@@ -18,19 +20,10 @@ services:
       - "org.opencontainers.image.source=https://github.com/Tarrant64/abct"
       - "org.opencontainers.image.documentation=https://github.com/Tarrant64/abct/blob/main/README.md"
     environment:
-      # Required API keys
       - BLOCKFROST_API_KEY=${BLOCKFROST_API_KEY:-}
-
-      # Optional API keys
       - COINGECKO_API_KEY=${COINGECKO_API_KEY:-}
-
-      # Optional: External NFT price service
       - NFT_PRICE_SERVICE_URL=${NFT_PRICE_SERVICE_URL:-}
-
-      # Database path (inside container)
       - DATABASE_PATH=/app/data/portfolio.db
-
-      # Authentication (set to false to disable login requirement)
       - ABCT_REQUIRE_AUTH=${ABCT_REQUIRE_AUTH:-true}
       - ABCT_ADMIN_USER=${ABCT_ADMIN_USER:-}
       - ABCT_ADMIN_PASSWORD=${ABCT_ADMIN_PASSWORD:-}
@@ -47,11 +40,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-
-networks:
-  abct_net:
-    external: true
-    name: ${ABCT_DOCKER_NETWORK:-br0}
 
 volumes:
   abct-data:

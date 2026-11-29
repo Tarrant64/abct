@@ -6,6 +6,16 @@ Uses the same aiosqlite pattern as the main database.py.
 """
 
 import aiosqlite
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _open_engine_db():
+    async with aiosqlite.connect(str(DATABASE_PATH), timeout=30.0) as db:
+        await db.execute("PRAGMA busy_timeout=30000")
+        await db.execute("PRAGMA synchronous=NORMAL")
+        await db.execute("PRAGMA temp_store=MEMORY")
+        yield db
 import json
 import logging
 from datetime import datetime
@@ -18,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 async def init_engine_tables():
     """Create all engine tables. Called from main.py lifespan."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute("""
             CREATE TABLE IF NOT EXISTS engine_account_subjects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -245,7 +255,7 @@ async def init_engine_tables():
 async def create_backfill(user_id: int, chains: List[str], domains: List[str],
                           start_date: Optional[str] = None, end_date: Optional[str] = None) -> int:
     """Create a new backfill plan. Returns the backfill_id."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """INSERT INTO engine_backfills (user_id, chains, domains, start_date, end_date)
                VALUES (?, ?, ?, ?, ?)""",
@@ -257,7 +267,7 @@ async def create_backfill(user_id: int, chains: List[str], domains: List[str],
 
 async def get_backfill(backfill_id: int) -> Optional[Dict[str, Any]]:
     """Get a backfill by ID."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM engine_backfills WHERE id = ?", (backfill_id,)
@@ -286,7 +296,7 @@ async def update_backfill(backfill_id: int, **kwargs):
     values.append(datetime.utcnow().isoformat())
     values.append(backfill_id)
 
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             f"UPDATE engine_backfills SET {', '.join(sets)} WHERE id = ?",
             values
@@ -296,7 +306,7 @@ async def update_backfill(backfill_id: int, **kwargs):
 
 async def get_user_backfills(user_id: int) -> List[Dict[str, Any]]:
     """Get all backfills for a user."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM engine_backfills WHERE user_id = ? ORDER BY created_at DESC",
@@ -320,7 +330,7 @@ async def upsert_account_subject(user_id: int, wallet_id: int, chain: str,
                                   account_id: str, account_type: str,
                                   parent_account_id: Optional[str] = None) -> int:
     """Insert or ignore an account subject. Returns the row id."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """INSERT OR IGNORE INTO engine_account_subjects
                (user_id, wallet_id, chain, account_id, account_type, parent_account_id)
@@ -341,7 +351,7 @@ async def upsert_account_subject(user_id: int, wallet_id: int, chain: str,
 
 async def get_account_subjects(user_id: int, chain: Optional[str] = None) -> List[Dict[str, Any]]:
     """Get account subjects for a user, optionally filtered by chain."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         if chain:
             cursor = await db.execute(
@@ -364,7 +374,7 @@ async def upsert_tx_index(user_id: int, chain: str, account_id: str, tx_id: str,
                            block_height: Optional[int] = None,
                            block_time: Optional[int] = None):
     """Insert or ignore a tx index entry."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """INSERT OR IGNORE INTO engine_tx_index
                (user_id, chain, account_id, tx_id, block_height, block_time)
@@ -378,7 +388,7 @@ async def upsert_tx_index_batch(entries: List[Dict[str, Any]]):
     """Batch insert tx index entries."""
     if not entries:
         return
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.executemany(
             """INSERT OR IGNORE INTO engine_tx_index
                (user_id, chain, account_id, tx_id, block_height, block_time)
@@ -392,7 +402,7 @@ async def get_tx_ids_for_account(chain: str, account_id: str,
                                   min_block: Optional[int] = None,
                                   max_block: Optional[int] = None) -> List[str]:
     """Get indexed tx IDs for an account, optionally within a block range."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         query = "SELECT tx_id FROM engine_tx_index WHERE chain = ? AND account_id = ?"
         params: List[Any] = [chain, account_id]
         if min_block is not None:
@@ -408,7 +418,7 @@ async def get_tx_ids_for_account(chain: str, account_id: str,
 
 async def get_unhydrated_tx_ids(chain: str, limit: int = 100, offset: int = 0) -> List[str]:
     """Get tx IDs that have been indexed but not yet hydrated."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """SELECT DISTINCT ti.tx_id FROM engine_tx_index ti
                LEFT JOIN engine_tx_raw tr ON ti.chain = tr.chain AND ti.tx_id = tr.tx_id
@@ -425,7 +435,7 @@ async def get_unhydrated_tx_ids(chain: str, limit: int = 100, offset: int = 0) -
 
 async def upsert_tx_raw(chain: str, tx_id: str, raw_data: Dict[str, Any], provider: str):
     """Insert or replace raw transaction data."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """INSERT OR REPLACE INTO engine_tx_raw (chain, tx_id, raw_data, provider)
                VALUES (?, ?, ?, ?)""",
@@ -441,7 +451,7 @@ async def upsert_tx_raw_batch(entries: List[Dict[str, Any]]):
     """
     if not entries:
         return
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         rows = []
         for e in entries:
             raw = e['raw_data']
@@ -460,7 +470,7 @@ async def upsert_tx_raw_batch(entries: List[Dict[str, Any]]):
 
 async def get_tx_raw(chain: str, tx_id: str) -> Optional[Dict[str, Any]]:
     """Get raw transaction data if already hydrated."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM engine_tx_raw WHERE chain = ? AND tx_id = ?",
@@ -478,7 +488,7 @@ async def get_tx_raw_batch(chain: str, tx_ids: List[str]) -> Dict[str, Dict[str,
     """Get raw transaction data for multiple tx IDs. Returns {tx_id: raw_data}."""
     if not tx_ids:
         return {}
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         placeholders = ','.join('?' for _ in tx_ids)
         cursor = await db.execute(
@@ -501,7 +511,7 @@ async def upsert_event(user_id: int, chain: str, event_type: str, tx_id: str,
                         fee: Optional[str] = None, block_height: Optional[int] = None,
                         block_time: Optional[int] = None, metadata: Optional[Dict] = None):
     """Insert or ignore a canonical event."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """INSERT OR IGNORE INTO engine_events
                (user_id, chain, event_type, tx_id, event_index, account_id, direction,
@@ -518,7 +528,7 @@ async def upsert_events_batch(events: List[Dict[str, Any]]):
     """Batch insert canonical events."""
     if not events:
         return
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         for evt in events:
             if 'metadata' in evt and isinstance(evt['metadata'], dict):
                 evt['metadata'] = json.dumps(evt['metadata'])
@@ -539,7 +549,7 @@ async def get_events(user_id: int, chain: Optional[str] = None,
                       asset_id: Optional[str] = None,
                       limit: int = 1000) -> List[Dict[str, Any]]:
     """Query canonical events with optional filters."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM engine_events WHERE user_id = ?"
         params: List[Any] = [user_id]
@@ -569,7 +579,7 @@ async def get_events(user_id: int, chain: Optional[str] = None,
 
 async def get_event_count(user_id: int, chain: Optional[str] = None) -> int:
     """Count events for a user."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         query = "SELECT COUNT(*) FROM engine_events WHERE user_id = ?"
         params: List[Any] = [user_id]
         if chain:
@@ -589,7 +599,7 @@ async def create_work_unit(backfill_id: int, user_id: int, chain: str,
                             cursor_start: Optional[str] = None,
                             cursor_end: Optional[str] = None) -> int:
     """Create a work unit. Returns the work unit id."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """INSERT OR IGNORE INTO engine_work_units
                (backfill_id, user_id, chain, account_id, domain, cursor_start, cursor_end)
@@ -604,7 +614,7 @@ async def create_work_units_batch(units: List[Dict[str, Any]]):
     """Batch create work units."""
     if not units:
         return
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.executemany(
             """INSERT OR IGNORE INTO engine_work_units
                (backfill_id, user_id, chain, account_id, domain, cursor_start, cursor_end)
@@ -618,7 +628,7 @@ async def create_work_units_batch(units: List[Dict[str, Any]]):
 async def get_pending_work_units(backfill_id: int, domain: Optional[str] = None,
                                   limit: int = 10) -> List[Dict[str, Any]]:
     """Get pending work units for a backfill, optionally filtered by domain."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM engine_work_units WHERE backfill_id = ? AND status IN ('pending', 'retry')"
         params: List[Any] = [backfill_id]
@@ -642,7 +652,7 @@ async def update_work_unit(work_unit_id: int, **kwargs):
         values.append(val)
     values.append(work_unit_id)
 
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             f"UPDATE engine_work_units SET {', '.join(sets)} WHERE id = ?",
             values
@@ -652,7 +662,7 @@ async def update_work_unit(work_unit_id: int, **kwargs):
 
 async def get_work_unit_stats(backfill_id: int) -> Dict[str, Dict[str, int]]:
     """Get work unit counts by domain and status for a backfill."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """SELECT domain, status, COUNT(*) as cnt
                FROM engine_work_units WHERE backfill_id = ?
@@ -678,7 +688,7 @@ async def get_work_unit_stats(backfill_id: int) -> Dict[str, Dict[str, int]]:
 
 async def cancel_backfill_work_units(backfill_id: int):
     """Cancel all pending/running work units for a backfill."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """UPDATE engine_work_units SET status = 'failed', error_message = 'cancelled'
                WHERE backfill_id = ? AND status IN ('pending', 'assigned', 'running', 'retry')""",
@@ -694,7 +704,7 @@ async def cancel_backfill_work_units(backfill_id: int):
 async def upsert_provider_health(provider_name: str, chain: str, domain: str,
                                   **kwargs):
     """Update or insert provider health data."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         # Check if exists
         cursor = await db.execute(
             """SELECT id FROM engine_provider_health
@@ -731,7 +741,7 @@ async def upsert_provider_health(provider_name: str, chain: str, domain: str,
 
 async def get_provider_health(provider_name: str, chain: str, domain: str) -> Optional[Dict[str, Any]]:
     """Get health data for a specific provider+chain+domain."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """SELECT * FROM engine_provider_health
@@ -744,7 +754,7 @@ async def get_provider_health(provider_name: str, chain: str, domain: str) -> Op
 
 async def get_all_provider_health() -> List[Dict[str, Any]]:
     """Get all provider health records."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM engine_provider_health")
         return [dict(row) for row in await cursor.fetchall()]
@@ -756,7 +766,7 @@ async def get_all_provider_health() -> List[Dict[str, Any]]:
 
 async def upsert_price(asset_id: str, date: str, price_usd: float, source: str):
     """Insert or replace a historical price."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """INSERT OR REPLACE INTO engine_price_history (asset_id, date, price_usd, source)
                VALUES (?, ?, ?, ?)""",
@@ -769,7 +779,7 @@ async def upsert_prices_batch(prices: List[Dict[str, Any]]):
     """Batch insert historical prices."""
     if not prices:
         return
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.executemany(
             """INSERT OR REPLACE INTO engine_price_history (asset_id, date, price_usd, source)
                VALUES (:asset_id, :date, :price_usd, :source)""",
@@ -781,7 +791,7 @@ async def upsert_prices_batch(prices: List[Dict[str, Any]]):
 async def get_prices(asset_id: str, start_date: Optional[str] = None,
                       end_date: Optional[str] = None) -> List[Dict[str, Any]]:
     """Get historical prices for an asset, optionally within a date range."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM engine_price_history WHERE asset_id = ?"
         params: List[Any] = [asset_id]
@@ -798,7 +808,7 @@ async def get_prices(asset_id: str, start_date: Optional[str] = None,
 
 async def get_prices_for_date(date: str) -> Dict[str, float]:
     """Get all asset prices for a specific date. Returns {asset_id: price_usd}."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             "SELECT asset_id, price_usd FROM engine_price_history WHERE date = ?",
             (date,)
@@ -812,7 +822,7 @@ async def get_prices_for_date(date: str) -> Dict[str, float]:
 
 async def upsert_hourly_price(asset_id: str, datetime_str: str, price_usd: float, source: str):
     """Insert or replace an hourly historical price."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """INSERT OR REPLACE INTO engine_price_history_hourly (asset_id, datetime, price_usd, source)
                VALUES (?, ?, ?, ?)""",
@@ -824,7 +834,7 @@ async def upsert_hourly_price(asset_id: str, datetime_str: str, price_usd: float
 async def get_hourly_prices(asset_id: str, start_datetime: Optional[str] = None,
                              end_datetime: Optional[str] = None) -> List[Dict[str, Any]]:
     """Get hourly prices for an asset, optionally within a datetime range."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM engine_price_history_hourly WHERE asset_id = ?"
         params: List[Any] = [asset_id]
@@ -843,7 +853,7 @@ async def upsert_hourly_prices_batch(prices: List[Dict[str, Any]]):
     """Batch insert hourly historical prices."""
     if not prices:
         return
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.executemany(
             """INSERT OR REPLACE INTO engine_price_history_hourly (asset_id, datetime, price_usd, source)
                VALUES (:asset_id, :datetime, :price_usd, :source)""",
@@ -858,7 +868,7 @@ async def upsert_hourly_prices_batch(prices: List[Dict[str, Any]]):
 
 async def get_token_info(chain: str, asset_id: str) -> Optional[Dict[str, Any]]:
     """Get cached token info for a specific chain+asset_id."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM engine_token_info WHERE chain = ? AND asset_id = ?",
@@ -872,7 +882,7 @@ async def upsert_token_info(chain: str, asset_id: str, symbol: Optional[str] = N
                              decimals: int = 0, defillama_key: Optional[str] = None,
                              coingecko_id: Optional[str] = None, is_nft: bool = False):
     """Insert or update token info."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             """INSERT INTO engine_token_info (chain, asset_id, symbol, decimals, defillama_key, coingecko_id, is_nft)
                VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -893,7 +903,7 @@ async def get_coingecko_id_by_symbol(symbol: str, chain: Optional[str] = None) -
     Searches across all chains unless a specific chain is provided.
     Returns the first matching coingecko_id or None.
     """
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         if chain:
             cursor = await db.execute(
                 "SELECT coingecko_id FROM engine_token_info WHERE symbol = ? AND chain = ? AND coingecko_id IS NOT NULL LIMIT 1",
@@ -910,7 +920,7 @@ async def get_coingecko_id_by_symbol(symbol: str, chain: Optional[str] = None) -
 
 async def get_all_token_info(chain: Optional[str] = None) -> List[Dict[str, Any]]:
     """Get all token info records, optionally filtered by chain."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         if chain:
             cursor = await db.execute(
@@ -923,7 +933,7 @@ async def get_all_token_info(chain: Optional[str] = None) -> List[Dict[str, Any]
 
 async def get_unique_asset_ids(user_id: int, chain: Optional[str] = None) -> List[Dict[str, str]]:
     """Get unique (chain, asset_id) pairs from events for a user."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT DISTINCT chain, asset_id FROM engine_events WHERE user_id = ?"
         params: List[Any] = [user_id]
@@ -941,7 +951,7 @@ async def get_unique_asset_ids(user_id: int, chain: Optional[str] = None) -> Lis
 async def create_scheduler_run(user_id: int, backfill_id: Optional[int],
                                 trigger_type: str) -> int:
     """Create a scheduler run record. Returns run_id."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """INSERT INTO engine_scheduler_runs (user_id, backfill_id, trigger_type)
                VALUES (?, ?, ?)""",
@@ -972,7 +982,7 @@ async def update_scheduler_run(run_id: int, status: Optional[str] = None,
     if not sets:
         return
     values.append(run_id)
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         await db.execute(
             f"UPDATE engine_scheduler_runs SET {', '.join(sets)} WHERE id = ?",
             values
@@ -982,7 +992,7 @@ async def update_scheduler_run(run_id: int, status: Optional[str] = None,
 
 async def get_latest_scheduler_run(user_id: int) -> Optional[Dict[str, Any]]:
     """Get the most recent scheduler run for a user, with work unit summary."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """SELECT r.*, b.total_work_units, b.completed_work_units,
@@ -1004,7 +1014,7 @@ async def get_latest_scheduler_run(user_id: int) -> Optional[Dict[str, Any]]:
 
 async def get_scheduler_runs(user_id: int, limit: int = 10) -> List[Dict[str, Any]]:
     """Get recent scheduler runs for a user."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """SELECT r.*, b.total_work_units, b.completed_work_units, b.failed_work_units
@@ -1034,7 +1044,7 @@ async def get_latest_backfill_by_status(user_id: int,
     if not statuses:
         return None
     placeholders = ','.join('?' for _ in statuses)
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             f"""SELECT * FROM engine_backfills
@@ -1054,7 +1064,7 @@ async def get_latest_backfill_by_status(user_id: int,
 async def get_latest_indexed_block_time(user_id: int, chain: str,
                                          account_id: str) -> Optional[int]:
     """Get the MAX(block_time) from engine_tx_index for incremental indexing."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """SELECT MAX(block_time) FROM engine_tx_index
                WHERE user_id = ? AND chain = ? AND account_id = ?""",
@@ -1066,7 +1076,7 @@ async def get_latest_indexed_block_time(user_id: int, chain: str,
 
 async def requeue_failed_work_units(backfill_id: int) -> int:
     """Reset failed/retry work units to pending. Returns count requeued."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """UPDATE engine_work_units SET status = 'pending', error_message = NULL,
                       attempt_count = 0
@@ -1079,7 +1089,7 @@ async def requeue_failed_work_units(backfill_id: int) -> int:
 
 async def count_pending_work_units(backfill_id: int) -> int:
     """Count pending/retry/failed work units for a backfill."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             """SELECT COUNT(*) FROM engine_work_units
                WHERE backfill_id = ? AND status IN ('pending', 'retry', 'failed')""",
@@ -1091,7 +1101,7 @@ async def count_pending_work_units(backfill_id: int) -> int:
 
 async def get_v1_nft_policy_ids() -> set:
     """Get all known NFT policy_ids from V1 nft_floor_prices table."""
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         cursor = await db.execute(
             "SELECT DISTINCT policy_id FROM nft_floor_prices"
         )
@@ -1103,7 +1113,7 @@ async def mark_cardano_nfts_from_v1() -> int:
 
     Returns count of assets marked as NFT.
     """
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         # Get all known NFT policy_ids from V1
         cursor = await db.execute(
             "SELECT DISTINCT policy_id FROM nft_floor_prices"
@@ -1137,7 +1147,7 @@ async def get_existing_price_keys(chain: str, dates: List[str]) -> set:
     Used to skip creating enrich work units for already-priced assets."""
     if not dates:
         return set()
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with _open_engine_db() as db:
         placeholders = ','.join('?' for _ in dates)
         cursor = await db.execute(
             f"""SELECT asset_id, date FROM engine_price_history

@@ -87,6 +87,11 @@ if [ -f /app/frontend/js/app.js ]; then
     fi
 fi
 
+# Ensure mounted data directory is writable by the unprivileged abct backend user
+if id -u abct >/dev/null 2>&1; then
+    chown -R abct:abct /app/data 2>/dev/null || true
+fi
+
 echo "Starting services..."
 echo "========================================"
 

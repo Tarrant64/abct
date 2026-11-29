@@ -1,6 +1,8 @@
 import aiosqlite
 import logging
 import os
+import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from config import DATABASE_PATH, DATA_DIR, BALANCE_ANOMALY_PCT_THRESHOLD
@@ -8,6 +10,30 @@ from typing import Optional
 from cryptography.fernet import Fernet, InvalidToken
 
 logger = logging.getLogger(__name__)
+
+SQLITE_BUSY_TIMEOUT_MS = 30000
+
+
+async def configure_sqlite_connection(db: aiosqlite.Connection, enforce_fk: bool = False) -> aiosqlite.Connection:
+    """Apply standard concurrency and durability pragmas to every SQLite connection."""
+    await db.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    await db.execute("PRAGMA synchronous=NORMAL")
+    await db.execute("PRAGMA temp_store=MEMORY")
+    if enforce_fk:
+        await db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+@asynccontextmanager
+async def connect_db(db_path=None, row_factory=None, enforce_fk: bool = False):
+    """Open a SQLite connection with busy_timeout, NORMAL sync, and optional row_factory."""
+    target = DATABASE_PATH if db_path is None else db_path
+    async with aiosqlite.connect(target, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0) as db:
+        if row_factory is not None:
+            db.row_factory = row_factory
+        await configure_sqlite_connection(db, enforce_fk=enforce_fk)
+        yield db
+
 
 # ============================================================================
 # API KEY ENCRYPTION
@@ -130,7 +156,7 @@ async def migrate_encrypt_api_keys():
         return
 
     migrated = 0
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT user_id, api_name, api_key, api_secret, api_passphrase FROM api_settings")
         rows = await cursor.fetchall()
@@ -191,7 +217,7 @@ async def get_user_id_by_username(username: str) -> Optional[int]:
     Returns:
         User ID if found, None otherwise
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "SELECT id FROM users WHERE username = ?",
             (username,)
@@ -209,7 +235,7 @@ async def get_username_by_user_id(user_id: int) -> Optional[str]:
     Returns:
         Username if found, None otherwise
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "SELECT username FROM users WHERE id = ?",
             (user_id,)
@@ -224,7 +250,7 @@ async def get_all_users():
     Returns:
         List of user dictionaries
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT id, username, is_demo FROM users ORDER BY id"
@@ -330,7 +356,7 @@ async def _migrate_add_user_id_columns(db):
 
 async def init_db():
     """Initialize the SQLite database with required tables."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Enable WAL mode for better concurrent read performance
         await db.execute("PRAGMA journal_mode=WAL")
 
@@ -1417,9 +1443,10 @@ async def init_db():
         await db.execute("ANALYZE")
 
 async def get_db():
-    """Get database connection."""
-    db = await aiosqlite.connect(DATABASE_PATH)
+    """Get database connection configured with busy_timeout and WAL-friendly pragmas."""
+    db = await aiosqlite.connect(DATABASE_PATH, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0)
     db.row_factory = aiosqlite.Row
+    await configure_sqlite_connection(db)
     return db
 
 async def save_wallet(address: str, blockchain: str, label: str = None, user_id: int = None,
@@ -1442,7 +1469,7 @@ async def save_wallet(address: str, blockchain: str, label: str = None, user_id:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         # Check if wallet already exists for this user
         cursor = await db.execute(
@@ -1479,7 +1506,7 @@ async def get_all_wallets(user_id: int = None):
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -1508,7 +1535,7 @@ async def get_wallets_due_for_bgsync(bucket: int, bucket_count: int, skip_recent
     wallet with no balances row yet (never synced) is always due.
     """
     cutoff = datetime.now() - timedelta(minutes=skip_recent_minutes)
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT w.*
@@ -1529,7 +1556,7 @@ async def count_wallets_in_bucket(bucket: int, bucket_count: int) -> int:
     """Total wallets in a given bgsync bucket, regardless of recency --
     used alongside get_wallets_due_for_bgsync() to report an accurate
     skipped-as-recent count for cycle observability (ABCT-BGSYNC-20260919)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "SELECT COUNT(*) FROM wallets WHERE (id % ?) = ?", (bucket_count, bucket)
         )
@@ -1543,7 +1570,7 @@ async def get_all_cardano_wallets() -> list:
     get_all_wallets()'s get_current_user_id() fallback, for the same reason
     get_wallets_due_for_bgsync() isn't: this is a background job with no
     request context, and that fallback is process-global mutable state."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM wallets WHERE blockchain = 'cardano' ORDER BY user_id, id"
@@ -1557,7 +1584,7 @@ async def set_wallet_stake_address(wallet_id: int, stake_address: str) -> None:
     (ABCT-CARDANO-ACCOUNT-LEVEL-20260919). A payment address's stake
     credential never changes, so once set this never needs re-resolving --
     callers should check the existing value before calling this again."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "UPDATE wallets SET stake_address = ? WHERE id = ?",
             (stake_address, wallet_id),
@@ -1578,7 +1605,7 @@ async def get_stake_group_wallets(user_id: int, stake_address: str) -> list:
          "user-labeled".
       3. Tiebreak on lowest wallet id.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM wallets
@@ -1606,7 +1633,7 @@ async def get_wallet_by_address(address: str, blockchain: str = None, user_id: i
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             if blockchain:
@@ -1634,7 +1661,7 @@ async def get_wallet_by_address(address: str, blockchain: str = None, user_id: i
 
 async def get_wallets_by_address(address: str):
     """Get all wallets with a given address (across all blockchains)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM wallets WHERE address = ?", (address,))
         rows = await cursor.fetchall()
@@ -1648,7 +1675,7 @@ async def update_wallet_ada_handle(wallet_id: int, ada_handle: Optional[str]):
         wallet_id: Wallet ID
         ada_handle: The handle text (e.g., '$chriscata') or None to clear
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "UPDATE wallets SET ada_handle = ?, updated_at = ? WHERE id = ?",
             (ada_handle, datetime.now(), wallet_id)
@@ -1674,7 +1701,7 @@ async def save_balance(wallet_id: int, amount: str, unit: str, user_id: int = No
     change must look identical to a bug from here and must still be saved.
     """
     previous_amount = None
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Get user_id from wallet if not provided
         if user_id is None:
             cursor = await db.execute("SELECT user_id FROM wallets WHERE id = ?", (wallet_id,))
@@ -1736,7 +1763,7 @@ async def _check_balance_anomaly(wallet_id: int, user_id: int, unit: str,
         return
 
     blockchain = None
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute("SELECT blockchain FROM wallets WHERE id = ?", (wallet_id,))
         row = await cursor.fetchone()
         if row:
@@ -1761,7 +1788,7 @@ async def get_recent_balance_anomalies(user_id: int, limit: int = 20) -> list:
     """Recent balance anomalies for a user, newest first (ABCT-BALANCE-GUARD-
     20260919) -- so a flagged change is discoverable via an API call rather
     than requiring a direct DB query."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT ba.*, w.label, w.address
@@ -1778,7 +1805,7 @@ async def get_recent_balance_anomalies(user_id: int, limit: int = 20) -> list:
 async def record_stake_rediscovery_addition(user_id: int, stake_address: str,
                                              address: str, wallet_id: int) -> None:
     """Persist one auto-added address (ABCT-STAKE-REDISCOVERY-20260919)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO stake_rediscovery_additions
                 (user_id, stake_address, address, wallet_id, added_at)
@@ -1789,7 +1816,7 @@ async def record_stake_rediscovery_addition(user_id: int, stake_address: str,
 
 async def get_recent_stake_rediscovery_additions(user_id: int, limit: int = 50) -> list:
     """Recent auto-added addresses for a user, newest first."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM stake_rediscovery_additions
@@ -1811,7 +1838,7 @@ async def clear_wallet_balances(wallet_id: int):
     team rather than removed since nothing in this codebase calls it as of
     this change (all former call sites were the redundant pre-save clear).
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("DELETE FROM balances WHERE wallet_id = ?", (wallet_id,))
         await db.commit()
 
@@ -1832,7 +1859,7 @@ async def try_acquire_scheduler_lock(lock_name: str, holder: str, ttl_seconds: i
     """
     now = datetime.now()
     expires_at = now + timedelta(seconds=ttl_seconds)
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO scheduler_locks (lock_name, holder, acquired_at, expires_at)
             VALUES (?, ?, ?, ?)
@@ -1855,7 +1882,7 @@ async def release_scheduler_lock(lock_name: str, holder: str) -> None:
     """Release a lock acquired via try_acquire_scheduler_lock, but only if
     this holder still owns it (a no-op if the lease already expired and was
     stolen by someone else -- never release a lock we don't actually hold)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "DELETE FROM scheduler_locks WHERE lock_name = ? AND holder = ?",
             (lock_name, holder),
@@ -1875,7 +1902,7 @@ async def save_native_assets(wallet_id: int, assets: list, user_id: int = None):
         await fill_asset_decimals(assets)
     except Exception as e:  # metadata is an enhancement; never block saving balances
         logging.getLogger(__name__).debug(f"decimals fill skipped: {e}")
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Get user_id from wallet if not provided
         if user_id is None:
             cursor = await db.execute("SELECT user_id FROM wallets WHERE id = ?", (wallet_id,))
@@ -1907,7 +1934,7 @@ async def save_native_assets(wallet_id: int, assets: list, user_id: int = None):
 
 async def get_wallet_assets(wallet_id: int):
     """Get all native assets for a wallet, excluding hidden spam tokens."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT na.*
@@ -1927,7 +1954,7 @@ async def get_wallet_assets(wallet_id: int):
 
 async def get_wallet_balance(wallet_id: int):
     """Get the latest balance for a wallet."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM balances WHERE wallet_id = ? ORDER BY updated_at DESC LIMIT 1",
@@ -1951,7 +1978,7 @@ async def get_wallet_balances_bulk(wallet_ids: list):
     if not wallet_ids:
         return {}
     placeholders = ",".join("?" * len(wallet_ids))
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(f"""
             SELECT * FROM (
@@ -1986,7 +2013,7 @@ async def get_wallet_asset_counts_bulk(wallet_ids: list):
     if not wallet_ids:
         return {}
     placeholders = ",".join("?" * len(wallet_ids))
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(f"""
             SELECT na.wallet_id, COUNT(*) AS asset_count
@@ -2011,7 +2038,7 @@ async def update_wallet_label(address: str, label: str, blockchain: str = None):
     If blockchain is provided, updates only the wallet for that chain.
     If not, updates all wallets with that address.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         if blockchain:
             await db.execute("""
                 UPDATE wallets SET label = ?, updated_at = ?
@@ -2031,7 +2058,7 @@ async def update_wallet_label_for_user(wallet_id: int, user_id: int, label: str)
     Returns the number of rows updated: 0 means the wallet does not exist OR is
     not this user's (callers answer 404 for both, so ids cannot be probed).
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "UPDATE wallets SET label = ?, updated_at = ? WHERE id = ? AND user_id = ?",
             (label, datetime.now(), wallet_id, user_id),
@@ -2042,7 +2069,7 @@ async def update_wallet_label_for_user(wallet_id: int, user_id: int, label: str)
 
 async def update_wallet_label_by_address_for_user(address: str, user_id: int, label: str) -> int:
     """Like update_wallet_label(), but scoped to one user's wallets."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "UPDATE wallets SET label = ?, updated_at = ? WHERE address = ? AND user_id = ?",
             (label, datetime.now(), address, user_id),
@@ -2053,7 +2080,7 @@ async def update_wallet_label_by_address_for_user(address: str, user_id: int, la
 
 async def delete_wallet(wallet_id: int):
     """Delete a wallet and all its associated data."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Delete associated balances
         await db.execute("DELETE FROM balances WHERE wallet_id = ?", (wallet_id,))
         # Delete associated native assets
@@ -2071,7 +2098,7 @@ async def get_cache(key: str, user_id: Optional[int] = None):
         key: Cache key
         user_id: User ID for user-specific cache, None for system-wide cache
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -2097,7 +2124,7 @@ async def get_stale_cache(key: str, user_id: Optional[int] = None):
 
     Returns (data, expires_at_iso) tuple, or (None, None) if no row exists.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -2128,7 +2155,7 @@ async def set_cache(key: str, value, ttl_seconds: int = 300, user_id: Optional[i
     import json
     expires_at = datetime.now() + timedelta(seconds=ttl_seconds)
     payload = json.dumps(value)
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         if user_id is None:
             # SQLite treats NULLs as distinct in UNIQUE(user_id, key), so the
             # ON CONFLICT upsert below never fires for system-wide entries and
@@ -2163,7 +2190,7 @@ async def clear_cache(key_pattern: str = None, user_id: Optional[int] = None):
         key_pattern: Optional pattern to match keys (uses LIKE)
         user_id: User ID to clear cache for, None clears system-wide cache, omit to clear all
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         if user_id is not None:
             # Clear user-specific cache
             if key_pattern:
@@ -2181,7 +2208,7 @@ async def clear_cache(key_pattern: str = None, user_id: Optional[int] = None):
 
 async def get_cache_status():
     """Get status of all cache entries."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT key, expires_at FROM cache ORDER BY key"
@@ -2211,7 +2238,7 @@ async def save_portfolio_snapshot(snapshot_data: dict, user_id: int = None):
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO portfolio_snapshots (
                 user_id, snapshot_date, snapshot_time, total_value_usd,
@@ -2290,7 +2317,7 @@ async def get_portfolio_history(days: int = 7, user_id: int = None, hourly: bool
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
 
         if hourly:
@@ -2388,7 +2415,7 @@ async def get_portfolio_history(days: int = 7, user_id: int = None, hourly: bool
 
 async def get_latest_snapshot_date(user_id: int = None) -> str:
     """Get the date of the most recent snapshot."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         if user_id is not None:
             cursor = await db.execute(
                 "SELECT snapshot_date FROM portfolio_snapshots WHERE user_id = ? ORDER BY snapshot_date DESC LIMIT 1",
@@ -2404,7 +2431,7 @@ async def get_latest_snapshot_date(user_id: int = None) -> str:
 
 async def get_latest_snapshot_time(user_id: int = None) -> str:
     """Get the timestamp of the most recent snapshot."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         if user_id is not None:
             cursor = await db.execute(
                 "SELECT snapshot_time FROM portfolio_snapshots WHERE user_id = ? ORDER BY snapshot_date DESC LIMIT 1",
@@ -2421,7 +2448,7 @@ async def get_latest_snapshot_time(user_id: int = None) -> str:
 # NFT floor price functions
 async def save_nft_floor_price(price_data: dict):
     """Save an NFT collection floor price record."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO nft_floor_prices (
                 policy_id, collection_name, floor_price_ada, listings,
@@ -2442,7 +2469,7 @@ async def save_nft_floor_price(price_data: dict):
 
 async def get_latest_nft_floor_price(policy_id: str) -> dict:
     """Get the most recent floor price for a collection."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM nft_floor_prices
@@ -2456,7 +2483,7 @@ async def get_latest_nft_floor_price(policy_id: str) -> dict:
 
 async def get_all_nft_floor_prices() -> list:
     """Get latest floor price for all collections."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         # Get the most recent price for each policy_id
         cursor = await db.execute("""
@@ -2488,7 +2515,7 @@ async def get_collections_needing_price_update(max_age_days: int = 7, limit: int
     Returns:
         List of policy_ids to fetch prices for
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         needs_update = []
 
@@ -2549,7 +2576,7 @@ async def get_collections_needing_price_update(max_age_days: int = 7, limit: int
 
 async def get_nft_price_stats() -> dict:
     """Get statistics about NFT price data coverage."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Total unique collections in portfolio
         cursor = await db.execute("""
             SELECT COUNT(DISTINCT policy_id) as count FROM native_assets
@@ -2610,7 +2637,7 @@ async def add_custom_token(token_data: dict, user_id: int = None) -> int:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute("""
             INSERT INTO custom_tokens (
                 user_id, policy_id, asset_name, ticker, blockchain, quantity,
@@ -2652,7 +2679,7 @@ async def get_all_custom_tokens(user_id: int = None) -> list:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute("""
@@ -2683,7 +2710,7 @@ async def get_custom_token_by_id(token_id: int, user_id: int = None) -> dict:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -2714,7 +2741,7 @@ async def get_custom_token_by_policy(policy_id: str, asset_name: str = '', user_
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -2733,7 +2760,7 @@ async def get_custom_token_by_policy(policy_id: str, asset_name: str = '', user_
 
 async def update_custom_token(token_id: int, updates: dict):
     """Update a custom token."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         set_clauses = []
         values = []
         for key, value in updates.items():
@@ -2758,14 +2785,14 @@ async def update_custom_token(token_id: int, updates: dict):
 
 async def delete_custom_token(token_id: int):
     """Delete a custom token."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("DELETE FROM custom_tokens WHERE id = ?", (token_id,))
         await db.commit()
 
 
 async def update_custom_token_prices(prices: dict):
     """Update prices for all custom tokens that have matching tickers."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         for ticker, price in prices.items():
             await db.execute("""
                 UPDATE custom_tokens
@@ -2794,7 +2821,7 @@ async def add_manual_stock(stock_data: dict, user_id: int = None) -> int:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO manual_stocks (
                 user_id, symbol, name, quantity, cost_basis, asset_class,
@@ -2845,7 +2872,7 @@ async def get_all_manual_stocks(user_id: int = None) -> list:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM manual_stocks
@@ -2860,7 +2887,7 @@ async def get_manual_stock_by_id(stock_id: int, user_id: int = None) -> dict:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM manual_stocks WHERE id = ? AND user_id = ?",
@@ -2875,7 +2902,7 @@ async def get_manual_stock_by_symbol(symbol: str, user_id: int = None) -> dict:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM manual_stocks WHERE symbol = ? AND user_id = ?",
@@ -2903,7 +2930,7 @@ async def update_manual_stock(stock_id: int, updates: dict, user_id: int = None)
         for k, v in fields.items()
     )
     values = [v for v in fields.values() if v != 'CURRENT_TIMESTAMP'] + [stock_id, user_id]
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             f"UPDATE manual_stocks SET {sets} WHERE id = ? AND user_id = ?",
             values,
@@ -2916,7 +2943,7 @@ async def delete_manual_stock(stock_id: int, user_id: int = None):
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "DELETE FROM manual_stocks WHERE id = ? AND user_id = ?",
             (stock_id, user_id),
@@ -2927,7 +2954,7 @@ async def delete_manual_stock(stock_id: int, user_id: int = None):
 async def get_tracked_stock_symbols() -> list:
     """Distinct symbols across ALL users' manual holdings (the scheduler's
     work list), with a suggested asset_class per symbol ('etf' wins a tie)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT symbol,
@@ -2949,7 +2976,7 @@ async def apply_stock_prices(prices: dict):
     not price keeps its last stored price (never zeroed).
     """
     now = datetime.now()
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         for symbol, q in prices.items():
             await db.execute("""
                 UPDATE manual_stocks
@@ -2968,7 +2995,7 @@ async def apply_stock_prices(prices: dict):
 async def upsert_stock_price_history(symbol: str, trade_date: str,
                                      fields: dict, source: str = None):
     """Insert-or-update one (symbol, trade_date) price row."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO stock_price_history
                 (symbol, trade_date, open, high, low, close, volume,
@@ -2994,7 +3021,7 @@ async def upsert_stock_price_history(symbol: str, trade_date: str,
 
 async def get_stock_price_history(symbol: str, days: int = 90) -> list:
     """Daily bars for one symbol, oldest first (up to `days` most recent)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM (
@@ -3013,7 +3040,7 @@ async def get_stock_price_history(symbol: str, days: int = 90) -> list:
 
 async def get_token_metadata(asset_id: str) -> dict:
     """Get cached token metadata by asset_id."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM token_metadata WHERE asset_id = ?",
@@ -3027,7 +3054,7 @@ async def get_token_metadata(asset_id: str) -> dict:
 
 async def save_token_metadata(metadata: dict):
     """Save or update token metadata."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO token_metadata (asset_id, policy_id, asset_name, ticker, name, decimals, logo_url, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -3054,7 +3081,7 @@ async def save_token_metadata(metadata: dict):
 
 async def get_all_token_metadata() -> list:
     """Get all cached token metadata."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM token_metadata")
         rows = await cursor.fetchall()
@@ -3063,7 +3090,7 @@ async def get_all_token_metadata() -> list:
 
 async def toggle_token_tracking(asset_id: str, track: bool) -> bool:
     """Toggle whether a token should be tracked for pricing."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Check if token exists in metadata
         cursor = await db.execute(
             "SELECT asset_id FROM token_metadata WHERE asset_id = ?",
@@ -3088,7 +3115,7 @@ async def toggle_token_tracking(asset_id: str, track: bool) -> bool:
 
 async def get_tracked_tokens() -> list:
     """Get all tokens that are marked for tracking."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM token_metadata WHERE track_for_pricing = 1"
@@ -3107,7 +3134,7 @@ async def retire_api_providers() -> int:
     and only when they are not already in the retired state. Returns rows changed (0 on a re-run).
     """
     changed = 0
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         for name, reason in RETIRED_API_PROVIDERS.items():
             try:
                 cur = await db.execute(
@@ -3124,7 +3151,7 @@ async def retire_api_providers() -> int:
 
 async def update_native_asset_decimals(asset_id: str, decimals: int):
     """Update decimals for a native asset in all wallet records."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "UPDATE native_assets SET decimals = ? WHERE asset_id = ?",
             (decimals, asset_id)
@@ -3145,7 +3172,7 @@ async def get_user_setting(user_id: int, key: str, default: str = None) -> Optio
     Returns:
         Setting value as string, or default
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "SELECT setting_value FROM user_settings WHERE user_id = ? AND setting_key = ?",
             (user_id, key)
@@ -3162,7 +3189,7 @@ async def set_user_setting(user_id: int, key: str, value: str):
         key: Setting key
         value: Setting value as string
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             """INSERT INTO user_settings (user_id, setting_key, setting_value, updated_at)
                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
@@ -3189,7 +3216,7 @@ async def get_api_setting(api_name: str, user_id: int = None) -> dict:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -3224,7 +3251,7 @@ async def get_all_api_settings(user_id: int = None) -> list:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -3265,7 +3292,7 @@ async def save_api_setting(api_name: str, api_key: str, enabled: bool = True, us
     enc_secret = _encrypt_value(api_secret)
     enc_passphrase = _encrypt_value(api_passphrase)
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO api_settings (user_id, api_name, api_key, api_secret, api_passphrase, enabled, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -3295,7 +3322,7 @@ async def update_api_enabled_status(api_name: str, enabled: bool, user_id: int =
 
     logger.info(f"update_api_enabled_status: api_name={api_name}, enabled={enabled}, user_id={user_id}")
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Check if API key exists first
         cursor = await db.execute("""
             SELECT api_key FROM api_settings
@@ -3329,7 +3356,7 @@ async def delete_api_setting(api_name: str, user_id: int = None):
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO api_settings (user_id, api_name, api_key, enabled, updated_at)
             VALUES (?, ?, NULL, 0, ?)
@@ -3372,7 +3399,7 @@ async def update_api_health(api_name: str, user_id: int, test_result: dict):
     message = test_result.get("message", "")
     now = datetime.now().isoformat()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             UPDATE api_settings
             SET last_test_status = ?, last_test_message = ?, last_tested_at = ?
@@ -3395,7 +3422,7 @@ async def get_security_settings(user_id: int = None) -> dict:
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         if user_id is not None:
             cursor = await db.execute(
@@ -3445,7 +3472,7 @@ async def save_security_settings(
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO security_settings (user_id, ssl_mode, cert_path, key_path, cert_type, cert_expires_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -3472,7 +3499,7 @@ async def set_pending_mode(pending_mode: str, user_id: int = None):
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             UPDATE security_settings
             SET pending_mode = ?, restart_required = 1, updated_at = ?
@@ -3490,7 +3517,7 @@ async def clear_pending_mode(user_id: int = None):
     if user_id is None:
         user_id = get_current_user_id()
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             UPDATE security_settings
             SET pending_mode = NULL, restart_required = 0, updated_at = ?
@@ -3508,7 +3535,7 @@ async def record_api_call(api_name: str, period_seconds: int = 86400):
     Stores individual call timestamps for accurate rolling window tracking.
     Also maintains legacy aggregated period counts for historical reporting.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         now = datetime.now()
 
         # Insert into call log for rolling window tracking
@@ -3552,7 +3579,7 @@ async def get_api_usage(api_name: str, period_seconds: int = 86400) -> dict:
     Returns:
         dict with api_name, call_count, period_start, period_end
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         now = datetime.now()
         window_start = now - timedelta(seconds=period_seconds)
 
@@ -3584,7 +3611,7 @@ async def get_all_api_usage(period_seconds: int = 86400) -> list:
     Returns:
         List of dicts with api_name, call_count, and last_called timestamp
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         now = datetime.now()
         window_start = now - timedelta(seconds=period_seconds)
 
@@ -3623,7 +3650,7 @@ async def cleanup_old_api_call_logs(days_to_keep: int = 7):
     Returns:
         Number of rows deleted
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cutoff_time = datetime.now() - timedelta(days=days_to_keep)
 
         cursor = await db.execute("""
@@ -3637,7 +3664,7 @@ async def cleanup_old_api_call_logs(days_to_keep: int = 7):
 
 async def get_api_rate_limit(api_name: str) -> dict:
     """Get custom rate limit for an API."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM api_rate_limits WHERE api_name = ?",
@@ -3649,7 +3676,7 @@ async def get_api_rate_limit(api_name: str) -> dict:
 
 async def save_api_rate_limit(api_name: str, requests_limit: int, period_seconds: int = 86400):
     """Save or update custom rate limit for an API."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO api_rate_limits (api_name, requests_limit, period_seconds, updated_at)
             VALUES (?, ?, ?, ?)
@@ -3663,14 +3690,14 @@ async def save_api_rate_limit(api_name: str, requests_limit: int, period_seconds
 
 async def delete_api_rate_limit(api_name: str):
     """Delete custom rate limit for an API (reverts to default)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("DELETE FROM api_rate_limits WHERE api_name = ?", (api_name,))
         await db.commit()
 
 
 async def get_all_api_rate_limits() -> list:
     """Get all custom rate limits."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM api_rate_limits")
         rows = await cursor.fetchall()
@@ -3679,7 +3706,7 @@ async def get_all_api_rate_limits() -> list:
 
 async def cleanup_old_api_usage(days_to_keep: int = 30):
     """Remove API usage records older than specified days."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cutoff = (datetime.now() - timedelta(days=days_to_keep)).isoformat()
         await db.execute(
             "DELETE FROM api_usage WHERE period_end < ?",
@@ -3703,7 +3730,7 @@ async def create_session(token: str, username: str, user_id: int, is_demo: bool,
         is_demo: Whether this is a demo account
         expires_minutes: Session expiration time in minutes
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         expires = datetime.utcnow() + timedelta(minutes=expires_minutes)
         await db.execute(
             """INSERT OR REPLACE INTO sessions
@@ -3724,7 +3751,7 @@ async def get_session(token: str) -> Optional[dict]:
     Returns:
         Session dict with username, user_id, is_demo, expires_at or None if not found
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM sessions WHERE token = ?",
@@ -3748,7 +3775,7 @@ async def renew_session(token: str, expires_minutes: int = 43200):
         token: Session token to renew
         expires_minutes: New expiration time in minutes from now (default: 30 days)
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         new_expires = (datetime.utcnow() + timedelta(minutes=expires_minutes)).isoformat()
         await db.execute(
             "UPDATE sessions SET expires_at = ? WHERE token = ?",
@@ -3759,27 +3786,24 @@ async def renew_session(token: str, expires_minutes: int = 43200):
 
 async def delete_session(token: str):
     """Delete a session from the database."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("DELETE FROM sessions WHERE token = ?", (token,))
         await db.commit()
 
 
-_last_session_cleanup = 0  # timestamp of last cleanup
+_last_session_cleanup: Optional[float] = None  # monotonic timestamp of last cleanup
+SESSION_CLEANUP_INTERVAL_S = 900  # 15 minutes
 
-async def cleanup_expired_sessions():
-    """Remove expired sessions from the database.
 
-    Rate-limited to run at most once per 5 minutes to avoid opening
-    excessive DB connections (this is called on every authenticated request).
-    """
+async def cleanup_expired_sessions(force: bool = False):
+    """Remove expired sessions from the database using monotonic throttling (15m default)."""
     global _last_session_cleanup
-    import time
-    now_ts = time.time()
-    if now_ts - _last_session_cleanup < 300:  # 5 minutes
+    now_mono = time.monotonic()
+    if not force and _last_session_cleanup is not None and (now_mono - _last_session_cleanup) < SESSION_CLEANUP_INTERVAL_S:
         return
-    _last_session_cleanup = now_ts
+    _last_session_cleanup = now_mono
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             now = datetime.utcnow().isoformat()
             await db.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
             await db.commit()
@@ -3802,7 +3826,7 @@ async def cleanup_expired_cache(grace_days: int = 7):
     Returns:
         Number of rows deleted
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             "DELETE FROM cache WHERE expires_at < "
             "datetime('now', 'localtime', ?)",
@@ -3829,7 +3853,7 @@ async def save_balance_history_batch(points: list, user_id: int):
     if not points:
         return
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         for p in points:
             await db.execute("""
                 INSERT INTO balance_history (
@@ -3878,7 +3902,7 @@ async def get_balance_history_aggregated(user_id: int, start_date: str = None, e
         end_date: Optional end date (YYYY-MM-DD)
         days: Optional number of days back from today
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
 
         conditions = ["user_id = ?"]
@@ -3926,7 +3950,7 @@ async def get_balance_history_range(user_id: int):
     Returns:
         Dict with oldest_date, newest_date, total_days, total_points
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT MIN(balance_date) as oldest_date,
@@ -3948,7 +3972,7 @@ async def get_balance_history_coverage(user_id: int):
     Returns:
         List of dicts with wallet_id, blockchain, oldest_date, newest_date, data_points
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT bh.wallet_id, bh.blockchain,
@@ -3971,7 +3995,7 @@ async def get_balance_history_latest_date(user_id: int, wallet_id: int):
 
     Used for incremental collection - only fetch transactions after this date.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute("""
             SELECT MAX(balance_date) as latest_date
             FROM balance_history
@@ -3987,7 +4011,7 @@ async def create_balance_history_job(user_id: int, wallet_id: int = None, blockc
     Returns:
         Job ID
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute("""
             INSERT INTO balance_history_jobs (user_id, wallet_id, blockchain, status, started_at)
             VALUES (?, ?, ?, 'running', CURRENT_TIMESTAMP)
@@ -4012,7 +4036,7 @@ async def update_balance_history_job(job_id: int, **kwargs):
     if updates.get('status') in ('completed', 'error', 'cancelled'):
         set_clauses.append("completed_at = CURRENT_TIMESTAMP")
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             f"UPDATE balance_history_jobs SET {', '.join(set_clauses)} WHERE id = ?",
             values + [job_id]
@@ -4026,7 +4050,7 @@ async def get_latest_balance_history_job(user_id: int):
     Returns:
         Dict with job details or None
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM balance_history_jobs
@@ -4044,7 +4068,7 @@ async def get_unpriced_date_ranges(user_id: int):
     Returns:
         List of dicts: symbol, blockchain, min_date, max_date, count
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT native_symbol as symbol, blockchain,
@@ -4075,7 +4099,7 @@ async def update_balance_history_prices(user_id: int, symbol: str, price_map: di
         return 0
 
     updated = 0
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         for date_str, price in price_map.items():
             if price <= 0:
                 continue
@@ -4101,7 +4125,7 @@ async def upsert_wallet_source(user_id: int, source_type: str, source_key: str,
                                 chain: str = None, label: str = None,
                                 wallet_id: int = None) -> int:
     """Insert or update a wallet source. Returns the source id."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute(
             """INSERT INTO wallet_sources (user_id, source_type, source_key, chain, label, wallet_id)
                VALUES (?, ?, ?, ?, ?, ?)
@@ -4127,7 +4151,7 @@ async def upsert_wallet_source(user_id: int, source_type: str, source_key: str,
 async def get_wallet_sources(user_id: int, source_type: str = None,
                               active_only: bool = True) -> list:
     """Get wallet sources for a user, optionally filtered by type."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM wallet_sources WHERE user_id = ?"
         params = [user_id]
@@ -4143,7 +4167,7 @@ async def get_wallet_sources(user_id: int, source_type: str = None,
 
 async def get_wallet_source_by_id(source_id: int) -> Optional[dict]:
     """Get a single wallet source by ID."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM wallet_sources WHERE id = ?", (source_id,))
         row = await cursor.fetchone()
@@ -4152,7 +4176,7 @@ async def get_wallet_source_by_id(source_id: int) -> Optional[dict]:
 
 async def deactivate_wallet_source(source_id: int):
     """Soft-delete a wallet source."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("UPDATE wallet_sources SET is_active = 0 WHERE id = ?", (source_id,))
         await db.commit()
 
@@ -4164,7 +4188,7 @@ async def deactivate_wallet_source(source_id: int):
 async def upsert_wallet_daily_balance(user_id: int, source_id: int, date: str,
                                        value_usd: float, metadata: str = None):
     """Insert or update a daily balance for a wallet source."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             """INSERT INTO wallet_daily_balances (user_id, source_id, date, value_usd, metadata)
                VALUES (?, ?, ?, ?, ?)
@@ -4181,7 +4205,7 @@ async def upsert_wallet_daily_balances_batch(rows: list):
     """Batch insert/update daily balances. Each row: {user_id, source_id, date, value_usd, metadata}."""
     if not rows:
         return
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.executemany(
             """INSERT INTO wallet_daily_balances (user_id, source_id, date, value_usd, metadata)
                VALUES (:user_id, :source_id, :date, :value_usd, :metadata)
@@ -4197,7 +4221,7 @@ async def upsert_wallet_daily_balances_batch(rows: list):
 async def get_wallet_daily_balances(user_id: int, start_date: str = None,
                                      end_date: str = None) -> list:
     """Get all daily balances for a user, optionally within a date range."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         query = """
             SELECT wdb.*, ws.source_type, ws.source_key, ws.chain, ws.label
@@ -4223,7 +4247,7 @@ async def get_unified_daily_totals(user_id: int, start_date: str = None,
 
     Returns one row per date with total_value and per-source_type subtotals.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         query = """
             SELECT
@@ -4264,7 +4288,7 @@ async def get_unified_daily_totals_by_chain(user_id: int, start_date: str = None
     (e.g. exchange → 'exchanges', nft → 'nfts').
     Returns one row per (date, chain) pair with summed value_usd.
     """
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
 
         # --- Source 1: wallet_daily_balances (recent, granular) ---
@@ -4330,7 +4354,7 @@ async def get_unified_daily_totals_by_chain(user_id: int, start_date: str = None
 async def get_wallet_source_daily_balances(source_id: int, start_date: str = None,
                                             end_date: str = None) -> list:
     """Get daily balances for a specific wallet source (drill-down)."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM wallet_daily_balances WHERE source_id = ?"
         params = [source_id]
@@ -4442,7 +4466,7 @@ async def upsert_portfolio_position(
 ):
     """Upsert a single portfolio position row."""
     value = quantity * last_price_usd if last_price_usd else 0
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("""
             INSERT INTO portfolio_positions
                 (user_id, symbol, quantity, source_type, source_detail, chain,
@@ -4466,7 +4490,7 @@ async def upsert_portfolio_positions_batch(positions: list):
     """
     if not positions:
         return
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         for pos in positions:
             qty = pos.get('quantity', 0)
             price = pos.get('last_price_usd', 0)
@@ -4503,7 +4527,7 @@ async def upsert_portfolio_positions_batch(positions: list):
 
 async def get_all_portfolio_positions(user_id: int) -> list:
     """Get all positions with quantity > 0 for a user, ordered by value DESC."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT * FROM portfolio_positions
@@ -4516,7 +4540,7 @@ async def get_all_portfolio_positions(user_id: int) -> list:
 
 async def get_positions_freshness(user_id: int) -> dict:
     """Get MIN/MAX updated_at + count for a user's positions."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         cursor = await db.execute("""
             SELECT MIN(updated_at) as oldest,
                    MAX(updated_at) as newest,
@@ -4536,7 +4560,7 @@ async def get_positions_freshness(user_id: int) -> dict:
 
 async def clear_portfolio_positions(user_id: int, source_type: str = None):
     """Clear positions for re-seeding. Optionally filter by source_type."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         if source_type:
             await db.execute(
                 "DELETE FROM portfolio_positions WHERE user_id = ? AND source_type = ?",

@@ -130,10 +130,7 @@ async def verify_session_optional(authorization: Optional[str] = Header(None)) -
 
     try:
         # Import database functions here to avoid circular imports
-        from database import get_session, cleanup_expired_sessions
-
-        # Clean expired sessions from database
-        await cleanup_expired_sessions()
+        from database import get_session
 
         # Check if token exists and is valid in database
         session_data = await get_session(token)
@@ -167,7 +164,7 @@ async def verify_session_sse(
     - The alternative (polling with fetch + Authorization header) would add
       complexity and latency for minimal security gain on a LAN app
     """
-    from database import get_session, cleanup_expired_sessions, renew_session
+    from database import get_session, renew_session
 
     SESSION_LIFETIME_MINUTES = 43200  # 30 days
 
@@ -182,7 +179,6 @@ async def verify_session_sse(
             return 1
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    await cleanup_expired_sessions()
     session_data = await get_session(actual_token)
     if not session_data:
         if not is_auth_required():

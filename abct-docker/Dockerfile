@@ -94,8 +94,10 @@ COPY abct-docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 COPY abct-docker/scripts/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
-# Create data, certs, and log directories
-RUN mkdir -p /app/data /app/certs /var/log/supervisor /var/log/nginx
+# Create non-root user for the FastAPI application process and initialize directories
+RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin abct \
+    && mkdir -p /app/data /app/certs /var/log/supervisor /var/log/nginx \
+    && chown -R abct:abct /app/data
 
 # Environment variables
 ENV PYTHONUNBUFFERED=1
