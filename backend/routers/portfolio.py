@@ -1695,7 +1695,7 @@ async def _fetch_sparklines_and_images(symbols: list) -> tuple[dict, dict]:
 
     # Check cache (1-hour TTL — sparklines are 7-day data, don't change fast)
     sorted_syms = sorted(symbol_to_id.keys())
-    cache_hash = hashlib.md5(",".join(sorted_syms).encode()).hexdigest()[:12]
+    cache_hash = hashlib.md5(",".join(sorted_syms).encode(), usedforsecurity=False).hexdigest()[:12]
     sparkline_cache_key = f"sparklines_images_{cache_hash}"
     cached = await get_cache(sparkline_cache_key)
     if cached:

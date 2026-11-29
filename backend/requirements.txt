@@ -15,3 +15,6 @@ bcrypt==4.1.2
 apscheduler==3.10.4
 asyncpg==0.29.0
 Pillow==13.0.0  # NFT thumbnail/mobile generation (was missing from the Docker image: every NFT had NULL thumbnails)
+anyio>=4.14.2
+certifi>=2026.10.18
+idna>=3.15
