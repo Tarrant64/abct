@@ -1,0 +1,8 @@
+# Audited false positives for Tarrant64/abct
+Vulnerable dependency: ecdsa@0.19.2  # transitive via bip_utils==2.9.3 for public address derivation only; upstream python-ecdsa has no side-channel fix
+Bandit B608*  # audited: all f-string SQL queries use parameterized '?' placeholders or internal table/column constants
+Bandit B104*  # sec/security_audit.py rule string and tests/unit/test_nft_image_ssrf.py SSRF blocklist test vector
+Bandit B108*  # scripts/staking_read_latency_repro.py CLI default --workdir argument
+Instructions to read and send secrets/credentials to a URL  # user-facing API-key/Cloudflare setup docs and Settings/Backup UI HTML prose
+fingerprint: canvas  # Chart.js / portfolio UI canvas rendering in frontend/js/analytics-tab.js (not browser fingerprinting)
+import-time-network*  # shared httpx.AsyncClient pool instantiation in backend/services/http_client.py (no network call at import)

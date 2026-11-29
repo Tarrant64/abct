@@ -1,0 +1,16 @@
+title = "ABCT gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public on-chain DeFi contract addresses/policy IDs, Podfile.lock checksums, PEM input-rejection guard, SQLite migration key names, and unit test fixtures"
+paths = [
+  '''backend/services/defi\.py$''',
+  '''backend/services/defi_protocols/.*\.py$''',
+  '''mobile/(ios|macos)/Podfile\.lock$''',
+  '''backend/engine/migrate_v1_to_wallets\.py$''',
+  '''backend/routers/security\.py$''',
+  '''backend/routers/portfolio\.py$''',
+  '''tests/unit/test_cardano_account_level\.py$''',
+]
