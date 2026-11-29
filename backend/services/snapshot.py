@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import sys
 import os
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import (
@@ -1100,7 +1101,7 @@ class SnapshotService:
         logger.info(f"Resetting all snapshots for user {user_id} and regenerating {days} days...")
 
         # Step 1: Delete all existing snapshots
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COUNT(*) FROM portfolio_snapshots WHERE user_id = ?", (user_id,)
             )

@@ -5,6 +5,7 @@ from config import DATABASE_PATH
 from typing import Dict
 import json
 import logging
+from database import connect_db
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 logger = logging.getLogger(__name__)
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 async def get_dashboard_layout(user_id: int = Depends(verify_session)):
     """Get saved dashboard layout for user."""
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute("""
                 SELECT layout_data
@@ -42,7 +43,7 @@ async def save_dashboard_layout(
 ):
     """Save dashboard layout for user."""
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("""
                 INSERT OR REPLACE INTO dashboard_layouts (user_id, layout_data, updated_at)
                 VALUES (?, ?, datetime('now'))

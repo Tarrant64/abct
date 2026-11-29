@@ -21,6 +21,7 @@ from typing import Optional
 from functools import wraps
 import aiosqlite
 from config import DATABASE_PATH
+from database import connect_db
 
 
 # Demo account username
@@ -77,7 +78,7 @@ async def create_demo_user():
 
     logger = logging.getLogger(__name__)
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Check if demo user exists
         async with db.execute("SELECT COUNT(*) FROM users WHERE username = ?", (DEMO_USERNAME,)) as cursor:
             count = await cursor.fetchone()

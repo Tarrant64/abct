@@ -23,6 +23,7 @@ from services.demo_populator import (
     populate_demo_on_first_login
 )
 from config import DATABASE_PATH
+from database import connect_db
 
 router = APIRouter(prefix="/api/demo", tags=["demo"])
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 async def is_demo_user_by_id(user_id: int) -> bool:
     """Check if user_id belongs to demo account."""
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             cursor = await conn.execute(
                 "SELECT username FROM users WHERE id = ?",
                 (user_id,)
@@ -200,7 +201,7 @@ async def reset_demo_data(user_id: int = Depends(verify_session)):
     from config import DATABASE_PATH
 
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             await conn.execute(
                 "DELETE FROM user_settings WHERE user_id = ? AND setting_key = 'demo_data_populated'",
                 (user_id,)

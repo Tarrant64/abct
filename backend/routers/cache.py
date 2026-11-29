@@ -13,6 +13,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Depends
 from auth_utils import verify_session
 from typing import Dict
+from database import connect_db
 
 router = APIRouter(prefix="/api/cache", tags=["cache"])
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ async def get_cache_stats(user_id: int = Depends(verify_session)):
 
     try:
         # Token logos cache
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COUNT(*) FROM token_metadata WHERE logo_url IS NOT NULL AND logo_url != ''"
             )
@@ -68,7 +69,7 @@ async def get_cache_stats(user_id: int = Depends(verify_session)):
             stats['nft_images'] = {'count': 0, 'description': 'NFT image cache (error)'}
 
         # NFT floor prices cache
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute("SELECT COUNT(*) FROM nft_floor_prices")
             row = await cursor.fetchone()
             stats['nft_floor_prices'] = {
@@ -77,7 +78,7 @@ async def get_cache_stats(user_id: int = Depends(verify_session)):
             }
 
         # Portfolio snapshots
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COUNT(*) FROM portfolio_snapshots WHERE user_id = ?",
                 (user_id,)
@@ -89,7 +90,7 @@ async def get_cache_stats(user_id: int = Depends(verify_session)):
             }
 
         # API response cache
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COUNT(*) FROM cache WHERE user_id = ?",
                 (user_id,)
@@ -120,7 +121,7 @@ async def clear_token_logos_cache(user_id: int = Depends(verify_session)):
     from config import DATABASE_PATH
 
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("UPDATE token_metadata SET logo_url = NULL")
             await db.commit()
 
@@ -163,7 +164,7 @@ async def clear_nft_floor_prices_cache(user_id: int = Depends(verify_session)):
     from config import DATABASE_PATH
 
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("DELETE FROM nft_floor_prices")
             await db.commit()
 
@@ -182,7 +183,7 @@ async def clear_portfolio_snapshots_cache(user_id: int = Depends(verify_session)
     from config import DATABASE_PATH
 
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             # Keep last 7 days of snapshots
             await db.execute("""
                 DELETE FROM portfolio_snapshots
@@ -206,7 +207,7 @@ async def clear_staking_cache(user_id: int = Depends(verify_session)):
     from config import DATABASE_PATH
 
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "DELETE FROM cache WHERE key LIKE 'staking_positions_%' OR key LIKE 'iagon_staking_%' OR key LIKE 'iagon_scan_state_%' OR key LIKE 'defi_summary_%'"
             )
@@ -228,7 +229,7 @@ async def clear_api_cache(user_id: int = Depends(verify_session)):
     from config import DATABASE_PATH
 
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("DELETE FROM cache WHERE user_id = ?", (user_id,))
             await db.commit()
 
@@ -297,7 +298,7 @@ async def optimize_databases(user_id: int = Depends(verify_session)):
         results = []
 
         # Optimize main database
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("VACUUM")
         results.append(("portfolio.db", True))
 

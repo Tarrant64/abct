@@ -20,6 +20,7 @@ from typing import Optional
 
 from auth_utils import verify_session, ADMIN_USER_ID
 from config import DATABASE_PATH
+from database import connect_db
 
 
 def is_auth_required() -> bool:
@@ -74,7 +75,7 @@ async def verify_admin(authorization: Optional[str] = Header(None)) -> str:
     user_id = await verify_session(authorization)
 
     if user_id == ADMIN_USER_ID:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             async with db.execute(
                 "SELECT username, is_demo FROM users WHERE id = ?", (user_id,)
             ) as cur:

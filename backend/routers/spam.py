@@ -14,6 +14,7 @@ from datetime import datetime
 from auth_utils import verify_session
 from database import get_all_wallets, DATABASE_PATH
 from services.moralis import moralis_service
+from database import connect_db
 
 router = APIRouter(prefix="/spam", tags=["spam"])
 logger = logging.getLogger(__name__)
@@ -106,7 +107,7 @@ async def hide_tokens(request: HideTokensRequest, user_id: int = Depends(verify_
     Hide selected spam tokens from wallet display.
     """
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             hidden_count = 0
 
             for token in request.tokens:
@@ -146,7 +147,7 @@ async def get_hidden_tokens(user_id: int = Depends(verify_session)):
     Get list of hidden tokens for the current user.
     """
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             cursor = await db.execute("""
@@ -185,7 +186,7 @@ async def unhide_token(blockchain: str, token_address: str, user_id: int = Depen
     Unhide a previously hidden token.
     """
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute("""
                 DELETE FROM hidden_tokens
                 WHERE user_id = ? AND blockchain = ? AND token_address = ?
@@ -218,7 +219,7 @@ async def get_spam_filter_status(user_id: int = Depends(verify_session)):
 async def get_hidden_tokens_count(user_id: int) -> int:
     """Helper to get count of hidden tokens for a user."""
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COUNT(*) FROM hidden_tokens WHERE user_id = ?",
                 (user_id,)

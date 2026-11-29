@@ -22,6 +22,7 @@ from typing import Optional
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from auth_utils import verify_session
@@ -119,7 +120,7 @@ async def get_wallet_privacy_score(wallet_id: int, user_id: int = Depends(verify
     - All other chains: score 0 (no privacy features)
     """
     # Look up the wallet and verify it belongs to the current user
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT id, address, blockchain, user_id FROM wallets WHERE id = ?",
@@ -202,7 +203,7 @@ async def get_wallets_privacy_summary(user_id: int = Depends(verify_session)):
     try:
         chains_list = list(PRIVACY_RELEVANT_CHAINS)
         placeholders = ','.join('?' for _ in chains_list)
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 f"""SELECT id, address, blockchain, label
@@ -273,7 +274,7 @@ async def get_approval_wallets(user_id: int = Depends(verify_session)):
     try:
         chains_list = list(APPROVAL_CHAINS)
         placeholders = ','.join('?' for _ in chains_list)
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 f"""SELECT id, address, blockchain, label
@@ -310,7 +311,7 @@ async def get_wallet_approvals(wallet_id: int, user_id: int = Depends(verify_ses
     Requires a Moralis API key to be configured.
     """
     # Look up the wallet and verify ownership
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT id, address, blockchain, user_id FROM wallets WHERE id = ?",
@@ -382,7 +383,7 @@ async def _scan_address_poisoning(user_id: int) -> dict:
     """Scan all user transaction history for address poisoning patterns."""
     ROW_CAP = 50_000
 
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
 
         # 1. Get all user wallets
@@ -774,7 +775,7 @@ async def _scan_cardano_shield(user_id: int) -> dict:
     """Scan Cardano transaction history against Shield threat feed + CF Token Registry."""
     ROW_CAP = 50_000
 
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
 
         # 1. Get Cardano wallets
@@ -1001,7 +1002,7 @@ async def set_monero_balance(
         raise HTTPException(status_code=400, detail="Balance cannot be negative")
 
     # Verify the wallet exists and belongs to the current user
-    async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT id, address, blockchain, user_id FROM wallets WHERE id = ?",

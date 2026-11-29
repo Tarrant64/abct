@@ -22,6 +22,7 @@ import aiosqlite
 
 import sys
 import os
+from database import connect_db
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import DATABASE_PATH
@@ -193,7 +194,7 @@ class TransactionHistoryService:
         Returns:
             Dict with 'newest' and 'oldest' datetime, or None if no transactions exist
         """
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute("""
                 SELECT
                     MAX(tx_time) as newest,
@@ -212,7 +213,7 @@ class TransactionHistoryService:
 
     async def _get_highest_block(self, user_id: int, wallet_id: int, blockchain: str) -> Optional[int]:
         """Get the highest block number from existing transactions for incremental EVM fetching."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute("""
                 SELECT MAX(json_extract(metadata, '$.block_number'))
                 FROM transaction_history
@@ -1120,7 +1121,7 @@ class TransactionHistoryService:
         if not transactions:
             return
 
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             for tx in transactions:
                 try:
                     await db.execute("""
@@ -1208,7 +1209,7 @@ class TransactionHistoryService:
 
         query += " ORDER BY th.tx_time DESC LIMIT 10000"
 
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(query, params)
             rows = await cursor.fetchall()
@@ -1264,7 +1265,7 @@ class TransactionHistoryService:
             return 0
 
         inserted = 0
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             for tx in transactions:
                 try:
                     cursor = await db.execute("""
@@ -1360,7 +1361,7 @@ class TransactionHistoryService:
         query += " ORDER BY tx_time DESC LIMIT ?"
         params.append(limit)
 
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(query, params)
             rows = await cursor.fetchall()
@@ -1379,7 +1380,7 @@ class TransactionHistoryService:
             query += " AND exchange = ?"
             params.append(exchange)
 
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(query, params)
             row = await cursor.fetchone()
             return row[0] if row else 0

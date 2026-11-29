@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 
 import aiosqlite
 from fastapi import APIRouter, Depends, Query
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from auth_utils import verify_session
@@ -174,7 +175,7 @@ async def get_counterparties(
         # Query transaction_history for counterparty aggregation
         counterparty_map = {}  # key: (address_normalized, chain) -> stats
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Build query for transaction_history
@@ -375,7 +376,7 @@ async def _get_exchange_trade_counts(user_id: int, time_filter: Optional[str] = 
 
         sql += " GROUP BY tx_type"
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(sql, params)
             rows = await cursor.fetchall()
@@ -447,7 +448,7 @@ async def get_flow_summary(
         unique_counterparties = set()
         chains = {}
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             sql = """
@@ -565,7 +566,7 @@ async def get_flow_summary(
                 ex_params.append(time_filter)
             sql_ex += " GROUP BY tx_type"
 
-            async with aiosqlite.connect(str(DATABASE_PATH)) as db2:
+            async with connect_db() as db2:
                 db2.row_factory = aiosqlite.Row
                 cursor2 = await db2.execute(sql_ex, ex_params)
                 for row in await cursor2.fetchall():
@@ -630,7 +631,7 @@ async def get_activity_heatmap(
 
         time_filter = _get_time_filter(days)
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # On-chain transactions
@@ -751,7 +752,7 @@ async def get_large_transactions(
             else:
                 own_addresses.add(addr)
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             sql = """
@@ -865,7 +866,7 @@ async def get_large_transactions(
                     ex_params.append(time_filter)
                 ex_sql += " ORDER BY tx_time DESC"
 
-                async with aiosqlite.connect(str(DATABASE_PATH)) as db2:
+                async with connect_db() as db2:
                     db2.row_factory = aiosqlite.Row
                     cursor2 = await db2.execute(ex_sql, ex_params)
                     ex_rows = await cursor2.fetchall()

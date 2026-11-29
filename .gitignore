@@ -269,3 +269,4 @@ archive/
 EXCLUDE/
 cdp_api_key*.json
 .venv/
+backend/_archive/

@@ -19,6 +19,7 @@ from typing import Dict, Callable
 import logging
 
 from config import DATABASE_PATH
+from database import connect_db
 from services.demo_data_generator import (
     generate_stablecoins,
     generate_defi_positions,
@@ -123,7 +124,7 @@ class DemoPopulator:
             ("algorand", "SWOUICD7LO3MWVKLHFKADCXLF5HZPUQQFW5OIJAFZJBG4HDQH53RTTJPFE", "Algorand Wallet")
         ]
 
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             created = 0
             for blockchain, address, label in demo_wallets:
                 # Check if wallet already exists
@@ -146,7 +147,7 @@ class DemoPopulator:
         """Add $200K in stablecoins to demo wallets."""
         stablecoins = generate_stablecoins()
 
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             added = 0
             for blockchain, tokens in stablecoins.items():
                 # Get wallet ID for this blockchain
@@ -205,7 +206,7 @@ class DemoPopulator:
         """Add 90 days of portfolio history snapshots."""
         history = generate_portfolio_history(90)
 
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             created = 0
             for snapshot in history:
                 # Check if snapshot already exists for this date
@@ -236,7 +237,7 @@ class DemoPopulator:
 
     async def _mark_demo_populated(self, user_id: int):
         """Mark demo account as populated in database."""
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             await conn.execute(
                 """INSERT OR REPLACE INTO user_settings (user_id, setting_key, setting_value, updated_at)
                    VALUES (?, 'demo_data_populated', 'true', ?)""",
@@ -268,7 +269,7 @@ async def is_demo_populated(user_id: int) -> bool:
         True if demo data has been populated
     """
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as conn:
+        async with connect_db() as conn:
             cursor = await conn.execute(
                 """SELECT setting_value FROM user_settings
                    WHERE user_id = ? AND setting_key = 'demo_data_populated'""",

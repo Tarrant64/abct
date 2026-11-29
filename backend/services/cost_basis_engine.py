@@ -11,6 +11,7 @@ from typing import List, Dict, Optional
 import aiosqlite
 
 from config import DATABASE_PATH
+from database import connect_db
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class CostBasisEngine:
         Returns a set of tx identifiers (exchange tx_id or wallet tx_hash)
         that should be skipped during P&L ingestion.
         """
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Exchange sends/withdrawals
@@ -152,7 +153,7 @@ class CostBasisEngine:
         disposals_processed = 0
         errors = 0
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Get already-processed tx_ids to avoid duplicates
@@ -287,7 +288,7 @@ class CostBasisEngine:
             'algorand': 'ALGO',
         }
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Get already-processed tx_ids to avoid duplicates
@@ -486,7 +487,7 @@ class CostBasisEngine:
             'algorand': 'ALGO',
         }
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Get already-processed tx_ids
@@ -691,7 +692,7 @@ class CostBasisEngine:
         tx_id: str = None
     ) -> int:
         """Insert a new cost basis lot. Returns lot ID."""
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 """INSERT INTO cost_basis_lots
                    (user_id, token_symbol, acquisition_date, acquisition_type,
@@ -709,7 +710,7 @@ class CostBasisEngine:
         disposal_date: str, quantity: float
     ) -> bool:
         """Check if a disposal has already been recorded."""
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 """SELECT COUNT(*) FROM realized_gains
                    WHERE user_id = ? AND token_symbol = ?
@@ -773,7 +774,7 @@ class CostBasisEngine:
         # FIFO or LIFO
         order = "ASC" if method == "fifo" else "DESC"
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             cursor = await db.execute(
@@ -850,7 +851,7 @@ class CostBasisEngine:
         disposal_type: str, disposal_date: str
     ) -> dict:
         """Dispose using weighted average cost method."""
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Calculate weighted average cost
@@ -979,7 +980,7 @@ class CostBasisEngine:
 
         Returns list of per-token P&L dicts
         """
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             query = """
@@ -1045,7 +1046,7 @@ class CostBasisEngine:
 
         Returns list of realized gain/loss entries.
         """
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             query = """
@@ -1084,7 +1085,7 @@ class CostBasisEngine:
         """
         cutoff = (datetime.utcnow() - timedelta(days=months * 31)).strftime('%Y-%m-%d')
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             cursor = await db.execute(
@@ -1125,7 +1126,7 @@ class CostBasisEngine:
         total_unrealized = current_value - total_invested
 
         # Get total realized
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COALESCE(SUM(gain_loss_usd), 0) FROM realized_gains WHERE user_id = ?",
                 (user_id,)
@@ -1203,7 +1204,7 @@ class CostBasisEngine:
         """
         unrealized_items = await self.compute_unrealized_pnl(user_id)
 
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             # Get realized gains per token
@@ -1259,7 +1260,7 @@ class CostBasisEngine:
 
     async def get_open_lots(self, user_id: int, token_symbol: str) -> List[dict]:
         """Get all open (remaining > 0) cost basis lots for a token."""
-        async with aiosqlite.connect(str(DATABASE_PATH)) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
 
             cursor = await db.execute(

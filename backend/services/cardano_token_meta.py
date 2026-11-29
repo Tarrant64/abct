@@ -48,6 +48,7 @@ import aiosqlite
 
 from config import DATABASE_PATH
 from services.http_client import get_client
+from database import connect_db
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +254,7 @@ async def get_cached_meta_bulk(asset_ids: List[str]) -> Dict[str, dict]:
         return out
     now = time.time()
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             await _ensure_tables(db)
             for i in range(0, len(ids), 500):
@@ -352,7 +353,7 @@ async def sync_native_asset_decimals(db=None, asset_id: Optional[str] = None) ->
     """
     own = db is None
     if own:
-        db = await aiosqlite.connect(DATABASE_PATH)
+        db = await get_db()
     try:
         await _ensure_tables(db)
         extra = "AND m.asset_id = ?" if asset_id else ""
@@ -381,7 +382,7 @@ async def sync_native_asset_decimals(db=None, asset_id: Optional[str] = None) ->
 
 async def _save_meta(asset_id: str, policy: str, name_hex: str, meta: dict, status: str, ttl: int) -> None:
     now = time.time()
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await _ensure_tables(db)
         await db.execute("""
             INSERT INTO cardano_token_meta
@@ -402,7 +403,7 @@ async def _save_meta(asset_id: str, policy: str, name_hex: str, meta: dict, stat
 
 
 async def _save_logo(asset_id: str, png: bytes, source: str) -> None:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await _ensure_tables(db)
         await db.execute("""
             INSERT INTO cardano_token_logo (asset_id, png, etag, source, expires_at) VALUES (?,?,?,?,?)
@@ -414,7 +415,7 @@ async def _save_logo(asset_id: str, png: bytes, source: str) -> None:
 async def get_logo_blob(asset_id: str) -> Optional[Tuple[bytes, str]]:
     """(png, etag) for a fresh stored logo, else None."""
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await _ensure_tables(db)
             cur = await db.execute("SELECT png, etag, expires_at FROM cardano_token_logo WHERE asset_id=?", (asset_id,))
             row = await cur.fetchone()

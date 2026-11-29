@@ -11,6 +11,7 @@ from datetime import datetime
 
 import sys
 import os
+from database import connect_db
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.transaction_history import transaction_history_service
@@ -368,7 +369,7 @@ async def get_tx_last_run(user_id: int = Depends(verify_session)):
     """Get the most recent transaction fetch timestamp."""
     from config import DATABASE_PATH
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT MAX(fetched_at) FROM transaction_history WHERE user_id = ?",
                 (user_id,)

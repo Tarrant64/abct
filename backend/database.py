@@ -1439,6 +1439,10 @@ async def init_db():
 
         await db.commit()
 
+        # Apply tracked sequential migrations (indexes, future schema updates)
+        from db_migrations import run_registered_migrations
+        await run_registered_migrations(db)
+
         # Update query planner statistics after schema/index creation
         await db.execute("ANALYZE")
 

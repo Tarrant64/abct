@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 import json
 import sys
 import os
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import get_cache, get_all_wallets
@@ -35,7 +36,7 @@ async def global_search(
     # 1. Search wallets by label or address
     wallets = []
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 """SELECT id, address, label, blockchain FROM wallets

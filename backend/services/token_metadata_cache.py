@@ -15,6 +15,7 @@ from typing import Dict, List, Optional
 
 from config import DATABASE_PATH
 from services.http_client import get_client, fetch_with_retry
+from database import connect_db
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class TokenMetadataCacheService:
     # ------------------------------------------------------------------
     async def init_table(self) -> None:
         """Create the token_metadata_cache table if it does not exist."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS token_metadata_cache (
                     symbol TEXT PRIMARY KEY,
@@ -89,7 +90,7 @@ class TokenMetadataCacheService:
     # ------------------------------------------------------------------
     async def get_metadata(self, symbol: str) -> Optional[dict]:
         """Return the full cached metadata row for a symbol, or None."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 "SELECT * FROM token_metadata_cache WHERE symbol = ?",
@@ -102,7 +103,7 @@ class TokenMetadataCacheService:
 
     async def get_supply(self, symbol: str) -> dict:
         """Return {circulating, total, max} supply for a symbol."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT circulating_supply, total_supply, max_supply "
                 "FROM token_metadata_cache WHERE symbol = ?",
@@ -119,7 +120,7 @@ class TokenMetadataCacheService:
 
     async def get_rank(self, symbol: str) -> Optional[int]:
         """Return market cap rank for a symbol, or None."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT market_cap_rank FROM token_metadata_cache WHERE symbol = ?",
                 (symbol.upper(),),
@@ -129,7 +130,7 @@ class TokenMetadataCacheService:
 
     async def get_ath_atl(self, symbol: str) -> dict:
         """Return {ath, ath_date, atl, atl_date} for a symbol."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT ath, ath_date, atl, atl_date "
                 "FROM token_metadata_cache WHERE symbol = ?",
@@ -147,7 +148,7 @@ class TokenMetadataCacheService:
 
     async def get_image(self, symbol: str) -> Optional[str]:
         """Return cached image URL for a symbol, or None."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT image_url FROM token_metadata_cache WHERE symbol = ?",
                 (symbol.upper(),),
@@ -160,7 +161,7 @@ class TokenMetadataCacheService:
     # ------------------------------------------------------------------
     async def upsert_metadata(self, symbol: str, data: dict) -> None:
         """Insert or update a single token metadata entry."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute(
                 """
                 INSERT INTO token_metadata_cache (
@@ -214,7 +215,7 @@ class TokenMetadataCacheService:
     # ------------------------------------------------------------------
     async def get_all_cached(self) -> List[dict]:
         """Return all cached entries as a list of dicts."""
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute("SELECT * FROM token_metadata_cache")
             rows = await cursor.fetchall()
@@ -283,7 +284,7 @@ class TokenMetadataCacheService:
         cutoff = (datetime.utcnow() - timedelta(hours=STALE_THRESHOLD_HOURS)).isoformat()
 
         fresh_symbols: set = set()
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT symbol FROM token_metadata_cache WHERE last_updated > ?",
                 (cutoff,),

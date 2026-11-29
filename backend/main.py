@@ -50,7 +50,7 @@ import re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import PROJECT_ROOT, DATA_DIR, CERTS_DIR, DEFAULT_CERT_PATH, DEFAULT_KEY_PATH, NFT_SCHEDULER_ENABLED, WALLET_BGSYNC_ENABLED, STAKE_REDISCOVERY_ENABLED, STOCK_SCHEDULER_ENABLED, DBSYNC_PG_ENABLED, ALLOWED_ORIGINS
-from database import init_db, init_encryption, migrate_encrypt_api_keys
+from database import init_db, connect_db, init_encryption, migrate_encrypt_api_keys
 from nft_image_database import init_nft_image_db
 from routers import wallets, portfolio, defi, prices, exchanges, nfts, custom_tokens, settings, security, logs, nft_scheduler as nft_scheduler_router, backup, auth, dashboard, mobile, token_logos, nmkr, cache, spam, transactions, demo, cloudflare, system, balance_history, analytics, intelligence, search, pnl, stocks
 from routers import engine as engine_router
@@ -101,9 +101,8 @@ async def _purge_startup_response_caches() -> int:
     If a deploy truly breaks the cached staking schema, invalidate explicitly
     via the cache admin endpoint (routers/cache.py) instead.
     """
-    import aiosqlite
-    from config import DATABASE_PATH
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    from database import connect_db
+    async with connect_db() as db:
         cursor = await db.execute(
             "DELETE FROM cache WHERE key LIKE 'defi_summary_%'"
         )
@@ -228,7 +227,7 @@ async def lifespan(app: FastAPI):
             from services.http_client import get_client
 
             tokens_needing_logos = []
-            async with aiosqlite.connect(DATABASE_PATH) as db:
+            async with connect_db() as db:
                 for pid, info in DEFI_PROTOCOLS.items():
                     token = info.get('token')
                     if not token or info.get('type') != 'governance':
@@ -260,7 +259,7 @@ async def lifespan(app: FastAPI):
                             logo_b64 = data.get("logo", {}).get("value", "")
                             if logo_b64:
                                 logo_data_uri = f"data:image/png;base64,{logo_b64}"
-                                async with aiosqlite.connect(DATABASE_PATH) as db:
+                                async with connect_db() as db:
                                     await db.execute(
                                         """INSERT INTO token_metadata (asset_id, policy_id, ticker, logo_url, updated_at)
                                            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)

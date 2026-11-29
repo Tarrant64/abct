@@ -24,6 +24,7 @@ import os
 import asyncio
 import json as json_mod
 import aiosqlite
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -457,7 +458,7 @@ def _group_sources_for_mobile(sources: List[Dict]) -> List[Dict]:
 
 
 async def _get_latest_source_values(user_id: int) -> Dict[int, Dict]:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """

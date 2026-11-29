@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 import logging
 
 import sys
+from database import connect_db
 sys.path.insert(0, str(__file__).rsplit('/', 2)[0])
 from config import BLOCKFROST_BASE_URL
 from services.http_client import get_client, blockfrost_fetch
@@ -2241,7 +2242,7 @@ class DeFiService:
             import aiosqlite
             from config import DATABASE_PATH
 
-            async with aiosqlite.connect(DATABASE_PATH) as db:
+            async with connect_db() as db:
                 # Strategy 1: Exact ticker match for cached logo
                 async with db.execute("SELECT logo_url FROM token_metadata WHERE ticker = ? AND logo_url IS NOT NULL", (token_symbol,)) as cursor:
                     row = await cursor.fetchone()

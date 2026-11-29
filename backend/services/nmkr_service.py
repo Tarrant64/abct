@@ -14,6 +14,7 @@ import binascii
 from typing import Optional, Dict
 import sys
 import os
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import get_api_key
@@ -193,7 +194,7 @@ class NMKRService:
         asset_id = policy_id + token_name_hex
 
         try:
-            async with aiosqlite.connect(DATABASE_PATH) as db:
+            async with connect_db() as db:
                 cursor = await db.execute(
                     "SELECT logo_url FROM token_metadata WHERE asset_id = ?",
                     (asset_id,)
@@ -227,7 +228,7 @@ class NMKRService:
         asset_id = policy_id + token_name_hex
 
         try:
-            async with aiosqlite.connect(DATABASE_PATH) as db:
+            async with connect_db() as db:
                 # Insert or update token_metadata with logo_url
                 await db.execute("""
                     INSERT INTO token_metadata (asset_id, policy_id, logo_url, updated_at)
@@ -358,7 +359,7 @@ class NMKRService:
 
         try:
             # Get all unique native assets without cached logos
-            async with aiosqlite.connect(DATABASE_PATH) as db:
+            async with connect_db() as db:
                 db.row_factory = aiosqlite.Row
                 cursor = await db.execute("""
                     SELECT DISTINCT

@@ -7,6 +7,7 @@ import logging
 import re
 import sys
 import os
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import (
@@ -278,7 +279,7 @@ async def get_wallet_assets_by_id(wallet_id: int, user_id: int = Depends(verify_
     from config import DATABASE_PATH
 
     # First get the wallet to know its blockchain and address
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM wallets WHERE id = ?", (wallet_id,))
         wallet_row = await cursor.fetchone()
@@ -287,7 +288,7 @@ async def get_wallet_assets_by_id(wallet_id: int, user_id: int = Depends(verify_
         wallet = dict(wallet_row)
 
     # Get assets with ticker information from token_metadata and custom_tokens
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT
@@ -2593,7 +2594,7 @@ async def update_stake_group_label(stake_address: str, data: dict, user_id: int 
         raise HTTPException(status_code=404, detail="No wallets found for this stake key")
 
     # Update label on all matching wallets
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         placeholders = ','.join('?' * len(wallet_ids))
         await db.execute(
             f"UPDATE wallets SET label = ? WHERE id IN ({placeholders})",
@@ -2825,7 +2826,7 @@ async def toggle_asset_ignore(asset_id: int, user_id: int = Depends(verify_sessi
     import aiosqlite
     from config import DATABASE_PATH
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         # Verify asset belongs to user
         cursor = await db.execute(
             "SELECT id, ignored FROM native_assets WHERE id = ? AND user_id = ?",

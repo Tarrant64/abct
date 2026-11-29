@@ -5,6 +5,7 @@ import asyncio
 import logging
 import sys
 import os
+from database import connect_db
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import (
@@ -159,7 +160,7 @@ async def calculate_wallet_native_assets_value(wallet_id: int, blockchain: str, 
     from config import DATABASE_PATH
 
     # Get non-ignored assets
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT
@@ -3207,7 +3208,7 @@ async def rebuild_wallet_history(
     await clear_cache(f"portfolio_24h_hourly_{user_id}", user_id=user_id)
 
     # Clear existing balance data for this user
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute("DELETE FROM wallet_daily_balances WHERE user_id = ?", (user_id,))
         await db.commit()
     cleared.append('wallet_daily_balances')
@@ -3215,7 +3216,7 @@ async def rebuild_wallet_history(
 
     if nuclear:
         # Clear wallet_sources and re-seed
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             await db.execute("DELETE FROM wallet_sources WHERE user_id = ?", (user_id,))
             await db.commit()
         cleared.append('wallet_sources')
@@ -3225,7 +3226,7 @@ async def rebuild_wallet_history(
         # Clear engine data for full re-index
         try:
             from engine import db as engine_db
-            async with aiosqlite.connect(DATABASE_PATH) as db:
+            async with connect_db() as db:
                 await db.execute("DELETE FROM engine_events WHERE user_id = ?", (user_id,))
                 await db.execute("DELETE FROM engine_tx_index WHERE user_id = ?", (user_id,))
                 await db.execute("DELETE FROM engine_account_subjects WHERE user_id = ?", (user_id,))
@@ -3285,7 +3286,7 @@ async def rebuild_wallet_history(
         logger.warning(f"Rebuild: today's live collection failed: {e}")
 
     # Count results
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
             SELECT ws.source_type, COUNT(*) as rows, ROUND(SUM(wdb.value_usd), 2) as total_usd
@@ -3304,7 +3305,7 @@ async def rebuild_wallet_history(
         stats = await cursor.fetchone()
 
     # Set migration flag
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         await db.execute(
             "INSERT OR IGNORE INTO migrations (migration_key) VALUES ('v1_to_wallet_daily_balances')"
         )
@@ -3417,7 +3418,7 @@ async def get_v2_health(user_id: int = Depends(verify_session)):
 
     health = {}
 
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with connect_db() as db:
         db.row_factory = aiosqlite.Row
 
         # wallet_sources
@@ -3446,7 +3447,7 @@ async def get_v2_health(user_id: int = Depends(verify_session)):
         health['engine_account_subjects'] = len(subjects)
 
         # Price history count
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute("SELECT COUNT(*) FROM engine_price_history")
             row = await cursor.fetchone()
             health['engine_price_history_count'] = row[0]
@@ -3461,7 +3462,7 @@ async def get_v2_health(user_id: int = Depends(verify_session)):
         newest = datetime.strptime(health['newest_date'], '%Y-%m-%d')
         expected_days = (newest - oldest).days + 1
 
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with connect_db() as db:
             cursor = await db.execute(
                 "SELECT COUNT(DISTINCT date) FROM wallet_daily_balances WHERE user_id = ?",
                 (user_id,)
