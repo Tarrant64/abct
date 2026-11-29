@@ -26,7 +26,7 @@ MIGRATIONS: List[Tuple[str, str, MigrationFn]] = [
 
 
 async def run_registered_migrations(db: aiosqlite.Connection) -> List[str]:
-    """Create schema_migrations ledger if absent and apply any unapplied migrations in order."""
+    """Create/upgrade schema_migrations ledger and apply any unapplied migrations in order."""
     await db.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -36,18 +36,46 @@ async def run_registered_migrations(db: aiosqlite.Connection) -> List[str]:
         )
         """
     )
-    cur = await db.execute("SELECT version FROM schema_migrations")
-    applied = {row[0] for row in await cur.fetchall()}
+    cur = await db.execute("PRAGMA table_info(schema_migrations)")
+    cols = {row[1] for row in await cur.fetchall()}
+    if "name" not in cols:
+        await db.execute("ALTER TABLE schema_migrations ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+        cols.add("name")
+    if "applied_at" not in cols:
+        await db.execute("ALTER TABLE schema_migrations ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
+        cols.add("applied_at")
+    await db.commit()
 
+    cur = await db.execute("SELECT version, name FROM schema_migrations")
+    rows = await cur.fetchall()
+    applied_versions = set()
+    applied_names = set()
+    for ver, nm in rows:
+        if ver is not None:
+            s = str(ver)
+            applied_versions.add(s)
+            if s.isdigit():
+                applied_versions.add(s.zfill(4))
+        if nm:
+            applied_names.add(str(nm))
+
+    has_filename = "filename" in cols
     newly_applied: List[str] = []
     for version, name, fn in MIGRATIONS:
-        if version in applied:
+        if version in applied_versions or name in applied_names:
             continue
         await fn(db)
-        await db.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-            (version, name, datetime.utcnow().isoformat()),
-        )
+        now = datetime.utcnow().isoformat()
+        if has_filename:
+            await db.execute(
+                "INSERT INTO schema_migrations (version, filename, name, applied_at) VALUES (?, ?, ?, ?)",
+                (version, f"{version}_{name}.py", name, now),
+            )
+        else:
+            await db.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (version, name, now),
+            )
         await db.commit()
         newly_applied.append(version)
         logger.info("Applied schema migration %s (%s)", version, name)
