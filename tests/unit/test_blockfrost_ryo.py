@@ -50,8 +50,8 @@ class TestConfigLoading:
 
             importlib.reload(config)
 
-            assert "blockfrost.io" in config.BLOCKFROST_BASE_URL
-            assert "blockfrost.io" in config.BLOCKFROST_EXTERNAL_URL
+            assert "insight.iagon.com" in config.BLOCKFROST_BASE_URL
+            assert "insight.iagon.com" in config.BLOCKFROST_EXTERNAL_URL
 
     def test_custom_base_url_from_env(self):
         """BLOCKFROST_BASE_URL env var overrides the default."""
@@ -62,8 +62,8 @@ class TestConfigLoading:
 
             importlib.reload(config)
             assert config.BLOCKFROST_BASE_URL == ryo_url
-            # External should remain default
-            assert "blockfrost.io" in config.BLOCKFROST_EXTERNAL_URL
+            # External should remain default (Iagon Insight)
+            assert "insight.iagon.com" in config.BLOCKFROST_EXTERNAL_URL
 
     def test_both_urls_configurable(self):
         """Both URLs can be set independently."""
@@ -132,7 +132,7 @@ class TestUrlConstruction:
         import config
 
         base = config.BLOCKFROST_BASE_URL
-        is_ryo = "blockfrost.io" not in base
+        is_ryo = ("blockfrost.io" not in base) and ("insight.iagon.com" not in base)
 
         if is_ryo and "/api/v0" in base:
             # This is a known issue - document it as a warning, not a failure.

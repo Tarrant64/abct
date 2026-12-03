@@ -32,18 +32,18 @@ logger = logging.getLogger(__name__)
 API_REGISTRY = {
     # Cardano APIs
     "blockfrost": {
-        "name": "Blockfrost",
+        "name": "Iagon Insight (Cardano)",
         "category": "cardano",
-        "description": "Primary Cardano blockchain API for wallet balances, transactions, and staking info",
+        "description": "Primary Cardano blockchain API (balances, UTXOs, staking, CNTs, CIP-25/CIP-68 NFTs, DeFi & governance)",
         "required": True,
-        "docs_url": "https://blockfrost.io/",
-        "env_var": "BLOCKFROST_API_KEY",
-        "pricing": "free",
-        "pricing_note": "Free tier: 50,000 requests/day, 10 requests/sec, burst of 500 requests",
-        "default_limit": 50000,  # 50k requests per day on free tier
+        "docs_url": "https://insight.iagon.com/#/docs",
+        "env_var": "IAGON_API_KEY",
+        "pricing": "paid",
+        "pricing_note": "Starter ~€8.49/mo (~$9/mo): 3,000,000 credits/mo, 100,000/day, 100 req/sec burst",
+        "default_limit": 100000,
         "default_period": 86400,
         "period_label": "day",
-        "rate_limit_note": "10 req/sec, 500 burst",
+        "rate_limit_note": "1,000 req/10s (100 RPS)",
         "rate_limit_type": "quota"
     },
     "nftcdn": {

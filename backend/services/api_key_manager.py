@@ -79,19 +79,25 @@ class APIKeyManager:
             if now - self._key_cache_time < self.cache_ttl:
                 return self._cached_key
 
-        # Try database
-        try:
-            db_key = await get_api_key(self.api_name, user_id=user_id)
-            if db_key:
-                self._cached_key = db_key
-                self._key_cache_time = now
-                logger.debug(f"Loaded API key for {self.api_name} from database")
-                return db_key
-        except Exception as e:
-            logger.debug(f"Could not fetch API key for {self.api_name} from database: {e}")
+        # Try database (for 'blockfrost', check 'iagon' first then 'blockfrost' for seamless migration)
+        candidate_names = ["iagon", "blockfrost"] if self.api_name in ("blockfrost", "iagon") else [self.api_name]
+        for candidate in candidate_names:
+            try:
+                db_key = await get_api_key(candidate, user_id=user_id)
+                if db_key:
+                    self._cached_key = db_key
+                    self._key_cache_time = now
+                    logger.debug(f"Loaded API key for {self.api_name} (via {candidate}) from database")
+                    return db_key
+            except Exception as e:
+                logger.debug(f"Could not fetch API key for {candidate} from database: {e}")
 
-        # Fall back to environment variable
-        env_key = os.getenv(self.env_var, '')
+        # Fall back to environment variable (check IAGON_API_KEY then BLOCKFROST_API_KEY for Cardano)
+        env_key = (
+            (os.getenv("IAGON_API_KEY", "") or os.getenv("BLOCKFROST_API_KEY", ""))
+            if self.api_name in ("blockfrost", "iagon")
+            else os.getenv(self.env_var, "")
+        )
         if env_key:
             self._cached_key = env_key
             self._key_cache_time = now

@@ -157,15 +157,49 @@ import time as _time
 _bf_monotonic = _time.monotonic
 _bf_sleep = asyncio.sleep
 
-_BLOCKFROST_BUCKET_CAPACITY = 180.0
-_BLOCKFROST_BUCKET_REFILL = 9.0  # tokens/second
+_BLOCKFROST_BUCKET_CAPACITY = 250.0
+_BLOCKFROST_BUCKET_REFILL = 50.0  # tokens/second (Iagon Insight allows 1,000 req / 10s = 100 RPS)
 _BLOCKFROST_429_RETRIES = 2
 _BLOCKFROST_429_BACKOFF = 1.0  # seconds, doubled per retry
 
 # Concurrency cap protects local sockets only (httpx pool is 20); pacing is
 # the bucket's job
 _blockfrost_semaphore = asyncio.Semaphore(12)
-_blockfrost_stats = {"requests": 0, "throttled_429": 0}
+_blockfrost_stats = {"requests": 0, "throttled_429": 0, "credits_charged": 0}
+_iagon_quota_state: Dict[str, Optional[int]] = {
+    "credits_remaining": None,
+    "last_credits_charged": None,
+    "ratelimit_limit": None,
+    "ratelimit_remaining": None,
+}
+
+
+def record_iagon_headers(headers) -> None:
+    """Capture live X-Credits-* and X-RateLimit-* headers returned by Iagon Insight."""
+    if not headers:
+        return
+    try:
+        charged = headers.get("x-credits-charged")
+        if charged is not None:
+            c = int(charged)
+            _iagon_quota_state["last_credits_charged"] = c
+            _blockfrost_stats["credits_charged"] += c
+        rem = headers.get("x-credits-remaining")
+        if rem is not None:
+            _iagon_quota_state["credits_remaining"] = int(rem)
+        rl_lim = headers.get("x-ratelimit-limit")
+        if rl_lim is not None:
+            _iagon_quota_state["ratelimit_limit"] = int(rl_lim)
+        rl_rem = headers.get("x-ratelimit-remaining")
+        if rl_rem is not None:
+            _iagon_quota_state["ratelimit_remaining"] = int(rl_rem)
+    except (TypeError, ValueError):
+        pass
+
+
+def iagon_quota_snapshot() -> Dict[str, Optional[int]]:
+    """Return latest observed Iagon Insight credit and daily rate-limit counters."""
+    return dict(_iagon_quota_state)
 
 
 class _TokenBucket:
@@ -233,6 +267,7 @@ async def blockfrost_fetch(
             response = await _blockfrost_fetch_once(
                 path, method=method, timeout=timeout, **kwargs
             )
+            record_iagon_headers(getattr(response, 'headers', None))
         if response.status_code != 429:
             return response
         _blockfrost_stats["throttled_429"] += 1
