@@ -18,7 +18,6 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "backend"))
 
 from services.stock_history import build_stock_daily_values  # noqa: E402
-from services.intraday_history import _parse_yahoo_chart  # noqa: E402
 
 
 def _read(*parts):
@@ -102,19 +101,17 @@ def test_multiple_stocks_sum_per_date():
     assert out["2026-01-05"] == 400.0 + 180.0
 
 
-# ------------------------------------------------- yahoo fallback parser
+# ------------------------------------------------- ToS-clean domain guard
 
-def test_parse_yahoo_chart_basic():
-    payload = {"chart": {"result": [{
-        "timestamp": [100, 200, 300],
-        "indicators": {"quote": [{"close": [1.5, None, 2.5]}]},
-    }]}}
-    assert _parse_yahoo_chart(payload) == [(100, 1.5), (300, 2.5)]
-
-
-def test_parse_yahoo_chart_malformed_is_empty():
-    assert _parse_yahoo_chart({}) == []
-    assert _parse_yahoo_chart({"chart": {"result": []}}) == []
+def test_no_scraped_equity_domains_in_backend():
+    for rel in (
+        ("backend", "services", "stock_data.py"),
+        ("backend", "services", "intraday_history.py"),
+        ("backend", "routers", "stocks.py"),
+    ):
+        src = _read(*rel)
+        for forbidden in ("quote.cnbc.com", "api.nasdaq.com", "finance.yahoo.com"):
+            assert forbidden not in src, f"Forbidden domain {forbidden} in {rel}" 
 
 
 # ------------------------------------------------------ endpoint wiring pins
@@ -137,11 +134,11 @@ def test_balance_history_daily_overlay():
     assert "point['value'] = round(point['value'] + sv, 2)" in src
 
 
-def test_intraday_stock_and_crypto_fallbacks_wired():
+def test_intraday_stock_byok_and_crypto_wired():
     src = _read("backend", "services", "intraday_history.py")
-    assert "await _yahoo_intraday(symbol, days)" in src  # stock + crypto fallback
-    assert "symbol=symbol" in src  # CG fallback gets the raw symbol
-    assert "query1.finance.yahoo.com/v8/finance/chart" in src
+    assert "await _byok_stock_intraday(symbol, days)" in src
+    assert "symbol=symbol" in src
+    assert "finance.yahoo.com" not in src
 
 
 def test_mobile_summary_includes_stocks():

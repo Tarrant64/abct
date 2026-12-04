@@ -36,40 +36,41 @@ USER_ID = 1
 # Canned payloads (captured live 2026-10-20, shapes verbatim)
 # ---------------------------------------------------------------------------
 
-CNBC_PAYLOAD = {"FormattedQuoteResult": {"FormattedQuote": [
-    {"symbol": "NVDA", "code": 0, "name": "NVIDIA Corporation",
-     "shortName": "NVDA", "last": "216.47", "change": "-0.62",
-     "change_pct": "-0.29%", "open": "215.98", "high": "218.46",
-     "low": "212.77", "previous_day_closing": "217.09",
-     "curmktstatus": "POST_MKT", "type": "STOCK",
-     "subType": "Common Stock", "exchange": "NASDAQ",
-     "last_time": "2026-10-20T16:00:00.000-0400"},
-    {"symbol": "BITW", "code": 0, "name": "Bitwise 10 Crypto Index Fund",
-     "last": "53.13", "change": "+0.66", "change_pct": "+1.25%",
-     "previous_day_closing": "52.47", "curmktstatus": "REG_MKT",
-     "type": "STOCK", "subType": "Exchange Traded Fund",
-     "exchange": "NYSE Arca", "last_time": "2026-10-20T20:00:00.079-0400"},
-    {"symbol": "BADSYM", "code": 1},
-]}}
+SEC_EDGAR_PAYLOAD = {
+    "fields": ["cik", "name", "ticker", "exchange"],
+    "data": [
+        [1045810, "NVIDIA Corporation", "NVDA", "NASDAQ"],
+        [1588489, "Grayscale Bitcoin Trust ETF", "GBTC", "NYSE Arca"],
+    ],
+}
 
-NASDAQ_QUOTE_PAYLOAD = {"data": {
-    "symbol": "GBTC", "companyName": "Grayscale Bitcoin Trust (BTC)",
-    "exchange": "PSE",
-    "primaryData": {"lastSalePrice": "$63.70", "netChange": "+0.56",
-                    "percentageChange": "+0.89%", "previousClose": "63.14",
-                    "lastTradeTimestamp": "Oct 20, 2026"}}}
+FINNHUB_QUOTES = {
+    "NVDA": {"c": 216.47, "pc": 217.09, "d": -0.62, "dp": -0.29},
+    "BITW": {"c": 53.13, "pc": 52.47, "d": 0.66, "dp": 1.25},
+}
 
-NASDAQ_HIST_PAYLOAD = {"data": {
-    "symbol": "NVDA", "totalRecords": 2,
-    "tradesTable": {
-        "headers": {"date": "Date", "close": "Close/Last", "volume": "Volume",
-                    "open": "Open", "high": "High", "low": "Low"},
-        "rows": [
-            {"date": "10/20/2026", "close": "$216.47", "volume": "79,609,080",
-             "open": "$215.98", "high": "$218.46", "low": "$212.77"},
-            {"date": "10/19/2026", "close": "$217.09", "volume": "98,684,720",
-             "open": "$218.095", "high": "$219.62", "low": "$214.70"},
-        ]}}}
+TWELVEDATA_QUOTES = {
+    "GBTC": {
+        "symbol": "GBTC",
+        "name": "Grayscale Bitcoin Trust ETF",
+        "exchange": "NYSE Arca",
+        "close": "63.70",
+        "previous_close": "63.14",
+        "change": "0.56",
+        "percent_change": "0.89",
+        "is_market_open": False,
+        "datetime": "2026-10-20",
+    }
+}
+
+TWELVEDATA_HIST_PAYLOAD = {
+    "values": [
+        {"datetime": "2026-10-20", "close": "216.47", "volume": "79609080",
+         "open": "215.98", "high": "218.46", "low": "212.77"},
+        {"datetime": "2026-10-19", "close": "217.09", "volume": "98684720",
+         "open": "218.095", "high": "219.62", "low": "214.70"},
+    ]
+}
 
 
 class FakeResponse:
@@ -82,23 +83,26 @@ class FakeResponse:
 
 
 class FakeClient:
-    """Routes by URL fragment; records calls. Async like httpx.AsyncClient."""
+    """Routes SEC EDGAR + personal BYOK endpoints; records calls."""
     def __init__(self):
         self.calls = []
 
     async def get(self, url, params=None, **kw):
         self.calls.append((url, params))
-        if "cnbc.com" in url:
-            return FakeResponse(200, CNBC_PAYLOAD)
-        if "/historical" in url:
-            return FakeResponse(200, NASDAQ_HIST_PAYLOAD)
-        if "/info" in url:
-            assetclass = (params or {}).get("assetclass")
-            if "/GBTC/info" in url and assetclass == "etf":
-                return FakeResponse(200, NASDAQ_QUOTE_PAYLOAD)
-            # 'stocks' lookups and unknown symbols come back without
-            # primaryData, like a real ETF-as-stock query.
-            return FakeResponse(200, {"data": {"primaryData": {}}})
+        if "sec.gov/files/company_tickers_exchange.json" in url:
+            return FakeResponse(200, SEC_EDGAR_PAYLOAD)
+        if "finnhub.io/api/v1/quote" in url:
+            sym = (params or {}).get("symbol")
+            if sym in FINNHUB_QUOTES:
+                return FakeResponse(200, FINNHUB_QUOTES[sym])
+            return FakeResponse(200, {"c": 0})
+        if "api.twelvedata.com/quote" in url:
+            sym = (params or {}).get("symbol")
+            if sym in TWELVEDATA_QUOTES:
+                return FakeResponse(200, TWELVEDATA_QUOTES[sym])
+            return FakeResponse(404, {})
+        if "api.twelvedata.com/time_series" in url:
+            return FakeResponse(200, TWELVEDATA_HIST_PAYLOAD)
         return FakeResponse(404, {})
 
 
@@ -173,10 +177,13 @@ def stock_db(tmp_path, monkeypatch):
 
 @pytest.fixture
 def fake_feed(monkeypatch):
-    """No test may touch the real network through the stock client."""
+    """No test may touch the real network; seeds opt-in BYOK test keys."""
     client = FakeClient()
     monkeypatch.setattr(stock_data_module, "get_client",
                         lambda *a, **k: client)
+    async def _fake_key(provider):
+        return {"finnhub": "fh-test", "twelvedata": "td-test"}.get(provider)
+    monkeypatch.setattr(stock_data_module, "get_api_key", _fake_key)
     return client
 
 
@@ -203,46 +210,47 @@ def test_normalize_symbol():
     assert normalize_symbol("TOOLONGSYMBOL123") is None
 
 
-def test_nasdaq_date():
-    assert StockDataService._nasdaq_date("10/20/2026") == "2026-10-20"
-    assert StockDataService._nasdaq_date("junk") is None
+def test_no_byok_key_makes_zero_quote_calls_and_sec_edgar_validates(stock_db, monkeypatch):
+    client = FakeClient()
+    monkeypatch.setattr(stock_data_module, "get_client", lambda *a, **k: client)
+    async def _no_key(_provider):
+        return None
+    monkeypatch.setattr(stock_data_module, "get_api_key", _no_key)
+    for k in ("FINNHUB_API_KEY", "TWELVEDATA_API_KEY", "TIINGO_API_KEY", "ALPHAVANTAGE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    svc = StockDataService()
+    assert asyncio.run(svc.get_quotes(["NVDA"], use_cache=False)) == {}
+    meta = asyncio.run(svc.lookup_public_ticker("brk-b"))
+    assert meta is None  # not in minimal canned SEC payload
+    nvda_meta = asyncio.run(svc.lookup_public_ticker("nvda"))
+    assert nvda_meta["symbol"] == "NVDA" and nvda_meta["source"] == "sec-edgar"
 
 
 # ---------------------------------------------------------------------------
-# Feed parsing
+# Feed parsing (Personal BYOK + SEC EDGAR)
 # ---------------------------------------------------------------------------
 
-def test_cnbc_batch_parse_skips_bad_symbols(stock_db, fake_feed):
+def test_byok_finnhub_parse_skips_bad_symbols(stock_db, fake_feed):
     svc = StockDataService()
     quotes = asyncio.run(svc.get_quotes(
         ["NVDA", "BITW", "BADSYM", "TOOLONGSYMBOL123"], use_cache=False))
-    assert set(quotes) == {"NVDA", "BITW"}           # code=1 skipped
-    # the too-long junk symbol never even reaches the feed (client-side
-    # validation); the one real CNBC call carries only valid symbols
-    assert fake_feed.calls[0][1]["symbols"] == "NVDA|BITW|BADSYM"
+    assert set(quotes) == {"NVDA", "BITW"}
     nvda = quotes["NVDA"]
     assert nvda["price_usd"] == 216.47
     assert nvda["prev_close_usd"] == 217.09
     assert nvda["change_pct"] == -0.29
-    assert nvda["market_status"] == "POST_MKT"
-    assert nvda["source"] == "cnbc"
+    assert nvda["source"] == "finnhub-byok"
     bitw = quotes["BITW"]
-    assert bitw["asset_class"] == "etf"              # subType drives it
+    assert bitw["asset_class"] == "etf"
     assert bitw["change_pct"] == 1.25
 
 
-def test_nasdaq_fallback_only_for_missing(stock_db, fake_feed):
+def test_byok_twelvedata_fallback_for_missing(stock_db, fake_feed):
     svc = StockDataService()
-    # CNBC payload only prices NVDA/BITW; GBTC must come from the fallback,
-    # and the fallback must retry with assetclass=etf after 'stocks' comes
-    # back empty.
     quotes = asyncio.run(svc.get_quotes(["NVDA", "GBTC"], use_cache=False))
     assert quotes["GBTC"]["price_usd"] == 63.70
-    assert quotes["GBTC"]["source"] == "nasdaq"
+    assert quotes["GBTC"]["source"] == "twelvedata-byok"
     assert quotes["GBTC"]["asset_class"] == "etf"
-    classes = [p.get("assetclass") for u, p in fake_feed.calls
-               if "/info" in u]
-    assert classes == ["stocks", "etf"]
 
 
 def test_history_parse(stock_db, fake_feed):
@@ -250,9 +258,10 @@ def test_history_parse(stock_db, fake_feed):
     bars = asyncio.run(svc.get_history("NVDA", "2026-10-01", "2026-10-20",
                                        use_cache=False))
     assert len(bars) == 2
-    assert bars[0]["date"] == "2026-10-20"
-    assert bars[0]["close"] == 216.47
-    assert bars[0]["volume"] == 79609080.0
+    assert bars[0]["date"] == "2026-10-19"
+    assert bars[1]["date"] == "2026-10-20"
+    assert bars[1]["close"] == 216.47
+    assert bars[1]["volume"] == 79609080.0
 
 
 def test_feed_total_failure_returns_empty(stock_db, monkeypatch):
@@ -379,10 +388,10 @@ def test_refresh_and_store_writes_prices_and_history(stock_db, fake_feed):
             [{"symbol": "NVDA", "asset_class": "stock"},
              {"symbol": "GBTC", "asset_class": "etf"}])
         assert stats["attempted"] == 2 and stats["priced"] == 2
-        assert stats["sources"] == {"NVDA": "cnbc", "GBTC": "nasdaq"}
+        assert stats["sources"] == {"NVDA": "finnhub-byok", "GBTC": "twelvedata-byok"}
         nvda = await database.get_manual_stock_by_symbol("NVDA", USER_ID)
         assert nvda["price_usd"] == 216.47
-        assert nvda["price_source"] == "cnbc"
+        assert nvda["price_source"] == "finnhub-byok"
         gbtc = await database.get_manual_stock_by_symbol("GBTC", USER_ID)
         assert gbtc["price_usd"] == 63.70
         hist = await database.get_stock_price_history("NVDA", 5)

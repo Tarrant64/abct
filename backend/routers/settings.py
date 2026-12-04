@@ -983,7 +983,52 @@ API_REGISTRY = {
         "requires_secret": True
     },
 
-    # TradFi / Market Data APIs
+    # TradFi / Market Data APIs (Personal BYOK for Stock & ETF Tracking)
+    "finnhub": {
+        "name": "Finnhub (Stocks & ETFs)",
+        "category": "pricing",
+        "description": "Personal API key for live US stock & ETF quotes (free personal tier: 60 calls/min)",
+        "required": False,
+        "docs_url": "https://finnhub.io/register",
+        "env_var": "FINNHUB_API_KEY",
+        "pricing": "free",
+        "pricing_note": "Free personal tier: 60 requests/minute (personal non-commercial use)",
+        "default_limit": 60,
+        "default_period": 60,
+        "period_label": "minute",
+        "rate_limit_note": "60 req/min",
+        "rate_limit_type": "rate"
+    },
+    "twelvedata": {
+        "name": "Twelve Data (Stocks & ETFs)",
+        "category": "pricing",
+        "description": "Personal API key for US stock & ETF quotes and historical daily charts (free personal tier: 800/day)",
+        "required": False,
+        "docs_url": "https://twelvedata.com/pricing",
+        "env_var": "TWELVEDATA_API_KEY",
+        "pricing": "free",
+        "pricing_note": "Free personal tier: 800 credits/day, 8/minute (personal use)",
+        "default_limit": 800,
+        "default_period": 86400,
+        "period_label": "day",
+        "rate_limit_note": "8 req/min, 800 req/day",
+        "rate_limit_type": "quota"
+    },
+    "tiingo": {
+        "name": "Tiingo (Stocks & ETFs)",
+        "category": "pricing",
+        "description": "Personal API key for IEX stock/ETF quotes and EOD historical bars (free personal tier)",
+        "required": False,
+        "docs_url": "https://www.tiingo.com/",
+        "env_var": "TIINGO_API_KEY",
+        "pricing": "free",
+        "pricing_note": "Free personal starter tier (personal internal use)",
+        "default_limit": 500,
+        "default_period": 86400,
+        "period_label": "day",
+        "rate_limit_note": "50 req/hr, 500 symbols/mo",
+        "rate_limit_type": "quota"
+    },
     "alphavantage": {
         "name": "Alpha Vantage",
         "category": "pricing",

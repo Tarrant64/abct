@@ -45,7 +45,9 @@ class StockAddRequest(BaseModel):
     symbol: str
     quantity: float
     name: Optional[str] = None
-    cost_basis: Optional[float] = None      # USD per share (optional)
+    cost_basis: Optional[float] = None
+    price_usd: Optional[float] = None      # USD per share (optional)
+    price_usd: Optional[float] = None       # Optional manual unit price when BYOK key is not set
     asset_class: Optional[str] = "stock"    # stock | etf
     include_in_total: Optional[int] = 1
     description: Optional[str] = None       # custodian note ("Fidelity", ...)
@@ -171,14 +173,23 @@ async def add_stock(request: StockAddRequest,
     backfill so the detail chart is not empty on day one).
     """
     symbol = request.symbol
-    # Live lookup: refuse an unknown ticker instead of storing dead weight.
     quotes = await stock_data_service.get_quotes([symbol], use_cache=False)
-    if symbol not in quotes:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No public quote found for {symbol} "
-                   "(checked CNBC + Nasdaq). Use the exact listed ticker.")
-    q = quotes[symbol]
+    q = quotes.get(symbol)
+    if not q:
+        sec_meta = await stock_data_service.lookup_public_ticker(symbol)
+        fallback_price = request.price_usd if (request.price_usd and request.price_usd > 0) else request.cost_basis
+        if not sec_meta and not fallback_price:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Ticker {symbol} not found in SEC EDGAR directory. Configure a personal stock API key (Finnhub/TwelveData/Tiingo) in Settings or supply price_usd.")
+        q = {
+            "price_usd": fallback_price,
+            "prev_close_usd": None,
+            "change_pct": None,
+            "name": (sec_meta or {}).get("name") or request.name or symbol,
+            "asset_class": (sec_meta or {}).get("asset_class") or request.asset_class or "stock",
+            "source": (sec_meta or {}).get("source") or "manual",
+        }
     asset_class = request.asset_class or q.get("asset_class") or "stock"
 
     stock_id = await add_manual_stock({
@@ -247,18 +258,30 @@ async def search_symbol(q: str = Query(..., min_length=1, max_length=10),
     if not symbol:
         raise HTTPException(status_code=400, detail="Invalid symbol")
     quotes = await stock_data_service.get_quotes([symbol])
-    if symbol not in quotes:
+    if symbol in quotes:
+        q_ = quotes[symbol]
+        return {
+            "found": True,
+            "symbol": symbol,
+            "name": q_.get("name"),
+            "price_usd": q_["price_usd"],
+            "change_pct": q_.get("change_pct"),
+            "asset_class": q_.get("asset_class"),
+            "exchange": q_.get("exchange"),
+            "source": q_.get("source"),
+        }
+    sec_meta = await stock_data_service.lookup_public_ticker(symbol)
+    if not sec_meta:
         return {"found": False, "symbol": symbol}
-    q_ = quotes[symbol]
     return {
         "found": True,
         "symbol": symbol,
-        "name": q_.get("name"),
-        "price_usd": q_["price_usd"],
-        "change_pct": q_.get("change_pct"),
-        "asset_class": q_.get("asset_class"),
-        "exchange": q_.get("exchange"),
-        "source": q_.get("source"),
+        "name": sec_meta.get("name"),
+        "price_usd": None,
+        "change_pct": None,
+        "asset_class": sec_meta.get("asset_class"),
+        "exchange": sec_meta.get("exchange"),
+        "source": "sec-edgar",
     }
 
 

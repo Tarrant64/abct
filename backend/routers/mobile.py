@@ -2807,7 +2807,7 @@ async def get_mobile_price_chart(
 
     # 0. Manual stock/ETF (WQ-0382 engine): these tickers are not crypto and
     # every crypto source below fails for them. The stock engine keeps daily
-    # OHLC bars in stock_price_history (Nasdaq historical, refreshed by the
+    # OHLC bars in stock_price_history (refreshed via personal BYOK key by the
     # scheduler's backfill), so serve those when the symbol is tracked.
     # (2026-11-26: BITW et al. showed no chart in the clients.)
     try:
@@ -2832,7 +2832,7 @@ async def get_mobile_price_chart(
                     "close": round(float(b["close"]), 6),
                     "volume": int(b.get("volume") or 0),
                 } for b in bars]
-                chart_source = "Nasdaq (stock engine)"
+                chart_source = "Personal BYOK (stock engine)"
                 logger.info(f"Fetched {len(formatted_data)} daily bars from stock history for {symbol}")
     except Exception as e:
         logger.warning(f"Stock history chart path failed for {symbol}: {e}")

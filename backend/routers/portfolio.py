@@ -1352,7 +1352,7 @@ async def get_portfolio_summary(user_id: int = Depends(verify_session), refresh:
             logger.debug(f"Portfolio positions custom tokens write failed: {e}")
 
         # Manual stock/ETF holdings (WQ-0382 stock engine): user-entered
-        # quantity x last engine price (CNBC/Nasdaq, refreshed 3x a day).
+        # quantity x last stored/BYOK stock price.
         try:
             from database import get_all_manual_stocks
             for s in await get_all_manual_stocks(user_id=user_id):

@@ -439,14 +439,10 @@ PORTFOLIO_QUANTITY_CACHE_TTL_SECONDS = int(os.getenv("PORTFOLIO_QUANTITY_CACHE_T
 # Stock Engine (WQ-0382) -- manual stock/ETF tracking on keyless public feeds.
 # Separate from every crypto lookup path: its own service (services/stock_data.py),
 # its own scheduler (services/stock_scheduler.py), its own tables
-# (manual_stocks, stock_price_history). Providers chosen from a live reliability
-# assessment 2026-10-20 (10/10 rounds each, all four test tickers BITW GBTC NVDA
-# PLTR, cross-source agreement <=0.004%):
-#   primary  : CNBC restQuote  -- one batch call for ALL symbols, ~120ms median
-#   fallback : Nasdaq api quote+historical -- per-symbol, also the only daily-bar
-#              history source; needs assetclass=stocks|etf per symbol
-# Neither requires an API key. Both are scraped web endpoints, not contracted
-# APIs: treat them as best-effort, always fall through to the last stored price.
+# (manual_stocks, stock_price_history).
+# Ticker metadata uses U.S. SEC EDGAR Public Domain (`sec.gov`); live quotes and
+# daily history run strictly via the operator's opt-in personal BYOK API key
+# (Finnhub, Twelve Data, Tiingo, or Alpha Vantage).
 STOCK_SCHEDULER_ENABLED = os.getenv("STOCK_SCHEDULER_ENABLED", "true").lower() == "true"
 # US equity market sessions, Eastern time. Cron is day_of_week mon-fri;
 # holidays simply re-fetch the (unchanged) last close -- harmless.
@@ -456,13 +452,11 @@ STOCK_SCHEDULER_ENABLED = os.getenv("STOCK_SCHEDULER_ENABLED", "true").lower() =
 STOCK_MARKET_TZ = os.getenv("STOCK_MARKET_TZ", "America/New_York")
 STOCK_REFRESH_TIMES = os.getenv("STOCK_REFRESH_TIMES", "09:35,12:00,16:05")
 # Quote cache TTL: a manual page load between the 3 scheduled runs should not
-# re-hit CNBC per view; 15 min keeps the UI honest without hammering a
-# keyless endpoint.
+# burn personal API quota on every page view.
 STOCK_QUOTE_CACHE_TTL_SECONDS = int(os.getenv("STOCK_QUOTE_CACHE_TTL_SECONDS", "900"))
 # Daily bars change once a day (after close); cache a day.
 STOCK_HISTORY_CACHE_TTL_SECONDS = int(os.getenv("STOCK_HISTORY_CACHE_TTL_SECONDS", "86400"))
-# Cross-check log threshold: when the Nasdaq fallback was ALSO consulted for a
-# symbol CNBC already priced, warn if the two disagree by more than this %.
+# Cross-check log threshold: cross-source price sanity threshold, warn if the two disagree by more than this %.
 STOCK_PRICE_SANITY_PCT = float(os.getenv("STOCK_PRICE_SANITY_PCT", "2.0"))
 # Scheduler cross-process lock TTL: a cycle is 1 CNBC call + a few Nasdaq
 # fallbacks; minutes, not hours.

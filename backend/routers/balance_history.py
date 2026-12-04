@@ -276,7 +276,7 @@ async def get_history_data(
 
     granular=true (WQ-0385) switches 24h/1w to services/intraday_history:
     current positions priced against keyless intraday feeds (CoinGecko
-    5-min/hourly, Nasdaq intraday for manual stocks) -- spiky detail the
+    5-min/hourly, personal BYOK history for manual stocks) -- spiky detail the
     daily totals cannot show. Other ranges ignore the flag (no free source
     has finer than daily beyond ~a week) and return the daily series with
     mode 'daily'.
