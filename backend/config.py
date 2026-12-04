@@ -315,7 +315,8 @@ IPFS_GATEWAYS = [
 # (HTTP 403/429), so it is no longer first. Override with a comma-separated
 # list of https:// gateway prefixes ending in "/ipfs/".
 _DEFAULT_NFT_DISPLAY_IPFS_GATEWAYS = (
-    "https://ipfs.blockfrost.dev/ipfs/,"
+    "https://c-ipfs-gw.nmkr.io/ipfs/,"
+    "https://ipfs.filebase.io/ipfs/,"
     "https://gateway.pinata.cloud/ipfs/,"
     "https://ipfs.io/ipfs/,"
     "https://dweb.link/ipfs/"

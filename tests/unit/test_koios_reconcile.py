@@ -135,6 +135,6 @@ async def test_koios_and_blockfrost_fallback_agree_on_ada(monkeypatch):
     assert bf_ada == pytest.approx(koios_ada)
 
 
-def test_old_module_name_is_a_shim():
-    from services import taptools
-    assert taptools.taptools_wallet_service is koios_reconcile.taptools_wallet_service
+def test_old_module_name_removed():
+    with pytest.raises(ImportError):
+        from services import taptools  # noqa: F401

@@ -84,24 +84,23 @@ Protocol adapters detect positions automatically — no manual tracking needed:
 - **Cloudflare Tunnel**: Built-in secure remote access (auto-restores across container rebuilds)
 - **Encrypted API Keys**: All keys encrypted at rest in the database
 
-## Mobile App
+## Companion Mobile, Tablet & Watch Apps (ABCT V2)
 
-A native mobile client lives in [`mobile/`](mobile/) — a Flutter app for **iOS** with an **Apple Watch** companion (watch face complications for token prices and portfolio total), plus an **Android** build (v1.17.0, initial version — build from source, no pre-built APK yet). It connects to your self-hosted ABCT backend through Cloudflare Tunnel + Access with TLS certificate pinning and encrypted-at-rest connection profiles.
+This repository contains the **MIT open-source self-hosted ABCT server and web dashboard**.
 
-See [`mobile/README.md`](mobile/README.md) for setup, code-signing configuration, and build instructions.
+Native **ABCT V2** apps for **iPhone, iPad, Foldable Duo, Apple Watch, and Android** are maintained separately and can:
+- Run standalone on-device in **Free Lite Mode** (no server needed),
+- Use zero-setup **ABCT Pro Cloud Edge**, or
+- Connect directly to **this self-hosted server** over LAN, VPN, or Cloudflare Tunnel + Access.
 
-## Important: Intended Use
+Learn more at **[abettercryptotracker.com](https://abettercryptotracker.com)** and the **[Self-Hosted Setup Guide](https://abettercryptotracker.com/setup/)**.
 
-**ABCT is designed for personal, self-hosted use on trusted local networks.**
+## Intended Use (Self-Hosted Server)
 
-This is a hobby project for tracking your personal cryptocurrency portfolio. It is:
-
-- **Perfect for:** Home networks, personal NAS devices, local development
-- **Designed for:** Single-user or family use on trusted networks
-- **NOT designed for:** Public internet hosting or multi-tenant use
-- **NOT recommended:** Exposing directly to the internet without VPN
-
-**Note:** This project will have periodic bugs as I'm working through connecting to blockchain infrastructures via API, learning what works and what doesn't.
+**This Docker/Python server is designed for personal or household self-hosted deployment on private infrastructure:**
+- **Recommended for:** Home servers, Unraid / TrueNAS / Synology NAS, or private VPS behind VPN / Cloudflare Tunnel + Access
+- **Read-Only by Design:** Never requests seed phrases, private keys, or exchange withdrawal permissions
+- **Do NOT expose port 8000/8080 directly to the public internet** without authentication and TLS / Cloudflare Access
 
 ### Remote Access
 - Use built-in Cloudflare Tunnel (configured in Settings — auto-restores across updates)
@@ -145,7 +144,7 @@ For platform-specific instructions (TrueNAS, Synology, Portainer, etc.), see [Do
 git clone https://github.com/Tarrant64/abct.git
 cd abct
 cp .env.example .env
-nano .env  # Add your Blockfrost API key at minimum
+nano .env  # Add your IAGON_API_KEY for Cardano (keyless chains work immediately)
 ./run.sh
 # Open http://127.0.0.1:8000
 ```
@@ -155,11 +154,10 @@ nano .env  # Add your Blockfrost API key at minimum
 ### Essential Environment Variables (.env)
 
 ```bash
-# REQUIRED: Cardano
-BLOCKFROST_API_KEY=mainnetXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+# REQUIRED FOR FULL CARDANO DEFI / TXS / NFTS: Iagon Insight (https://insight.iagon.com)
+IAGON_API_KEY=your_iagon_insight_key
 
-# RECOMMENDED: Enhanced Cardano features
-CEXPLORER_API_KEY=your_key_here      # Staking positions and rewards
+# Note: Keyless Cardano stake-key reconciliation & on-chain NFT floor datums use Koios automatically
 
 # OPTIONAL: Additional blockchains
 BLOCKSCOUT_API_KEY=proapi_your_key   # Free Etherscan-compatible EVM transaction API
@@ -168,7 +166,6 @@ ALCHEMY_API_KEY=your_key_here        # Ethereum/Polygon/Base NFTs
 HELIUS_API_KEY=your_key_here         # Solana
 
 # OPTIONAL: Self-hosted Cardano infrastructure
-BLOCKFROST_RYO_URL=http://your-node:3000  # Self-hosted Blockfrost (auto-fallback to hosted)
 PG_CARDANO_DSN=postgresql://...           # Direct DB Sync access
 
 # OPTIONAL: Authentication
@@ -346,7 +343,7 @@ Built with [FastAPI](https://fastapi.tiangolo.com/), [Chart.js](https://www.char
 
 ### Blockchain Data Providers
 
-**Cardano**: [Blockfrost](https://blockfrost.io/), [CExplorer](https://cexplorer.io/), [Koios](https://koios.rest/), [Charli3](https://charli3.io/)
+**Cardano**: [Iagon Insight](https://insight.iagon.com/), [Koios](https://koios.rest/), [Cardano Token Registry](https://tokens.cardano.org/)
 **Ethereum & EVM**: [Alchemy](https://www.alchemy.com/), [Ankr](https://www.ankr.com/), [Etherscan](https://etherscan.io/), [Basescan](https://basescan.org/), [Polygonscan](https://polygonscan.com/)
 **Solana**: [Helius](https://www.helius.dev/) · **Bitcoin**: [Blockstream](https://blockstream.info/) · **Algorand**: [Pera Wallet](https://developer.perawallet.app/), [Tatum](https://tatum.io/)
 **TON**: [TON Center](https://toncenter.com/) · **Stellar**: [Horizon API](https://horizon.stellar.org/) · **Substrate**: [Subscan](https://subscan.io/)

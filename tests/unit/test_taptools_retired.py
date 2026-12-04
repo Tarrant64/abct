@@ -52,7 +52,7 @@ def test_no_taptools_http_calls_remain_outside_gated_legacy():
                 src = open(os.path.join(d, f), encoding="utf-8", errors="ignore").read()
                 if _LEGACY_HOST in src or "TAPTOOLS_API_BASE}" in src:
                     hits.append(f)
-    assert sorted(hits) == ["nft.py", "nfts.py"]
+    assert sorted(hits) == ["nft.py"]
 
 
 @pytest.fixture

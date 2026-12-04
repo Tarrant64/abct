@@ -103,10 +103,10 @@ RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin abct \
 ENV PYTHONUNBUFFERED=1
 ENV DATABASE_PATH=/app/data/portfolio.db
 ENV NFT_IMAGE_DB_PATH=/app/data/nft_images.db
-# Cardano APIs
+# Cardano APIs (Iagon Insight primary; Koios keyless built-in)
+ENV IAGON_API_KEY=""
 ENV BLOCKFROST_API_KEY=""
 ENV CEXPLORER_API_KEY=""
-ENV MAESTRO_API_KEY=""
 # EVM APIs
 ENV ALCHEMY_API_KEY=""
 ENV ETHERSCAN_API_KEY=""

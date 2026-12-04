@@ -91,21 +91,6 @@ API_REGISTRY = {
         "rate_limit_note": "Limits not documented",
         "rate_limit_type": "none"
     },
-    "maestro": {
-        "name": "Maestro",
-        "category": "cardano",
-        "description": "Alternative Cardano API for redundancy",
-        "required": False,
-        "docs_url": "https://www.gomaestro.org/",
-        "env_var": "MAESTRO_API_KEY",
-        "pricing": "free",
-        "pricing_note": "Free tier: 500,000 credits/mo (credits vary per call)",
-        "default_limit": None,  # Credits vary per call type
-        "default_period": 86400,
-        "period_label": "day",
-        "rate_limit_note": "500K credits/mo (cost varies by endpoint)",
-        "rate_limit_type": "none"
-    },
 
     # EVM APIs (Ethereum, Polygon, Base)
     "alchemy": {

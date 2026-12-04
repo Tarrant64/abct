@@ -19,47 +19,32 @@ ABCT integrates with **16 different API providers** across 5 blockchain networks
 
 ## Cardano Network APIs
 
-### Blockfrost
-**Purpose:** Primary Cardano blockchain API
-**Status:** Required
+### Iagon Insight
+**Purpose:** Primary Cardano blockchain, DeFi datum, NFT & DEX pool API
+**Status:** Recommended / Required for full Cardano history & DeFi
 **What it provides:**
-- Wallet balances (ADA and native assets)
-- Transaction history
-- Asset metadata
-- Staking account information
-- Pool delegation data
-- DRep governance delegation
-- Rewards history
+- Wallet & stake-account balances, native tokens (CNTs), and transaction history (`/api/v0`)
+- CIP-25 & automatic CIP-68 reference-datum NFT metadata resolution
+- Pool delegation and Conway DRep governance metadata
+- Script UTxO inline datums for Cardano DeFi protocols & DEX pool reserves
 
 **Rate Limits:**
-- Free tier: 10 requests/sec, burst of 500 requests
-- No documented daily limit
+- Up to 100 requests/sec (`1,000 req / 10s` burst)
 
-**Pricing:** Free tier available, paid plans from $9.99/month
-**Sign Up:** https://blockfrost.io
-**API Docs:** https://docs.blockfrost.io
-**Environment Variable:** `BLOCKFROST_API_KEY`
+**Pricing:** Free trial credits included; Starter plan ~€8.49/month (3M credits/mo)
+**Sign Up:** https://insight.iagon.com
+**Environment Variable:** `IAGON_API_KEY`
 
 ---
 
-### Charli3
-**Purpose:** Cardano native token prices (oracle-backed)
-**Status:** Optional (recommended for Cardano token pricing)
+### Koios (Keyless Built-In)
+**Purpose:** Open Cardano stake-key reconciliation & on-chain NFT floor discovery
+**Status:** Built-in (no API key required)
 **What it provides:**
-- Cardano native token price data
-- Token metadata and logos
-- ADA/USD reference pricing for LP valuation
+- Stake-key multi-address wallet reconciliation (`/account_info`, `/account_assets`)
+- On-chain marketplace sell-order UTxO datum lookups for Cardano NFT floor valuations
 
-**Rate Limits:**
-- Free tier available; limits vary by plan
-
-**Pricing:** Free tier available
-**Sign Up:** https://charli3.io/
-**API Docs:** https://api.charli3.io/api/v1
-**Environment Variable:** `CHARLI3_API_KEY`
-
-**Note:** Charli3 replaced TapTools (service sunset) as the Cardano token
-price source. Wallet reconciliation moved to Koios at the same time.
+**Pricing:** Free public tier (`https://api.koios.rest/api/v1`)
 
 ---
 

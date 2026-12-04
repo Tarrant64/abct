@@ -22,12 +22,12 @@ logger = logging.getLogger(__name__)
 # Entries not listed here will get "configured, not tested" status.
 API_HEALTH_TESTS = {
     # Header-based: ("header", url, header_name)
-    "blockfrost":    ("header", f"{BLOCKFROST_BASE_URL}/health", "project_id"),
+    "iagon":         ("header", "https://mainnet.insight.iagon.com/v1/health", "project_id"),
+    "blockfrost":    ("header", "https://mainnet.insight.iagon.com/v1/health" if "insight.iagon.com" in BLOCKFROST_BASE_URL else f"{BLOCKFROST_BASE_URL}/health", "project_id"),
     "moralis":       ("header", "https://deep-index.moralis.io/api/v2.2/web3/version", "X-API-Key"),
     "coinmarketcap": ("header", "https://pro-api.coinmarketcap.com/v1/key/info", "X-CMC_PRO_API_KEY"),
     "nmkr":          ("header", "https://studio-api.nmkr.io/v2/GetCounts", "Authorization"),
     "coingecko":     ("header", "https://pro-api.coingecko.com/api/v3/ping", "x-cg-pro-api-key"),
-    "maestro":       ("header", "https://mainnet.gomaestro-api.org/v1/ecosystem", "api-key"),
     "logostream":    ("query", "https://api.logostream.dev/cryptos/BTC?key={key}"),
     "alphavantage":  ("query", "https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=AAPL&apikey={key}"),
 
