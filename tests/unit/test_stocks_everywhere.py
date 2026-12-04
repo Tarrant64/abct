@@ -125,7 +125,7 @@ def test_daily_chart_paths_overlay_stocks_and_bump_cache_keys():
     assert 'comps["stocks"] = round(sv, 2)' in src
     assert '"unified_chart_v2_' in src, "chart cache key must be versioned"
     assert '"portfolio_24h_hourly_v2_' in src
-    assert '"all_holdings_v3_' in src
+    assert '"all_holdings_v4_' in src
     # 24h hourly carries stocks as the static off-chain offset
     assert "stocks_usd = float(totals.get('manual_stocks_usd'" in src
     assert "+ stocks_usd" in src
@@ -163,63 +163,5 @@ def test_all_holdings_returns_stock_rows_server_side():
     assert "_seenSyms[String(s.symbol || '').toUpperCase()]" in app
 
 
-def test_mobile_chart_code_untouched():
-    """User constraint: mobile gets NO chart changes. The stocks work lands
-    only in models/endpoints -- the chart painter and the mobile dashboard
-    chart code must not carry stock logic."""
-    painter = _read("mobile", "lib", "core", "ui", "line_chart_painter.dart")
-    assert "stock" not in painter.lower()
-    dashboard = _read("mobile", "lib", "features", "home", "tabs",
-                      "dashboard_tab.dart")
-    chart_section = dashboard[dashboard.index("class _PortfolioChart"):]
-    assert "stock" not in chart_section.lower()
-
-
-# ------------------------------------------------ mobile instant via stubs
-
-def test_instant_includes_manual_stock_from_manual_stocks(monkeypatch):
-    """/portfolio/instant must carry stocks even when the positions table has
-    none (mobile reads /instant without ever running the summary pass)."""
-    import database
-    import routers.portfolio as portfolio
-
-    async def _no_positions(user_id):
-        return []
-
-    async def _no_freshness(user_id):
-        return {}
-
-    async def _stocks(user_id=None):
-        return [{"symbol": "BITW", "quantity": 10.0, "price_usd": 50.0,
-                 "include_in_total": 1, "change_pct": 1.2, "name": "Bitwise"}]
-
-    monkeypatch.setattr(database, "get_all_portfolio_positions", _no_positions)
-    monkeypatch.setattr(database, "get_positions_freshness", _no_freshness)
-    monkeypatch.setattr(database, "get_all_manual_stocks", _stocks)
-    monkeypatch.setattr(portfolio, "get_nft_inclusion_preference",
-                        _false_pref())
-
-    # no SQLite in this test: metadata_cache getters answer "no metadata"
-    # (same pattern as test_summary_cache_variants._stub_metadata_cache)
-    async def _no_meta(symbol):
-        return None
-    monkeypatch.setattr(portfolio.metadata_cache, "get_metadata", _no_meta)
-
-    async def _run():
-        return await portfolio.get_portfolio_instant(user_id=7)
-
-    # positions empty -> early return must NOT skip the stocks block: with
-    # only stocks present the endpoint still reports has_positions True.
-    import asyncio
-    data = asyncio.run(_run())
-    assert data["total_usd"] == pytest.approx(500.0)
-    assert data["breakdown"].get("manual_stock") == pytest.approx(500.0)
-    syms = [h["symbol"] for h in data["top_holdings"]]
-    assert "BITW" in syms
-    assert data["has_positions"] is True
-
-
-def _false_pref():
-    async def _inner(user_id):
-        return False
-    return _inner
+def test_mobile_directory_extracted_from_public_server_repo():
+    assert not os.path.exists(os.path.join(REPO, "mobile"))

@@ -29,7 +29,8 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent / ".env")
 
 # API Keys
-BLOCKFROST_API_KEY = os.getenv("BLOCKFROST_API_KEY", "")
+IAGON_API_KEY = os.getenv("IAGON_API_KEY", "") or os.getenv("BLOCKFROST_API_KEY", "")
+BLOCKFROST_API_KEY = IAGON_API_KEY
 CEXPLORER_API_KEY = os.getenv("CEXPLORER_API_KEY", "")
 BEACONCHAIN_API_KEY = os.getenv("BEACONCHAIN_API_KEY", "")
 MAESTRO_API_KEY = os.getenv("MAESTRO_API_KEY", "")
@@ -162,8 +163,18 @@ PROBIT_CLIENT_ID = os.getenv("PROBIT_CLIENT_ID", "")
 PROBIT_CLIENT_SECRET = os.getenv("PROBIT_CLIENT_SECRET", "")
 
 # API Endpoints
-BLOCKFROST_BASE_URL = os.getenv("BLOCKFROST_BASE_URL", "https://cardano-mainnet.blockfrost.io/api/v0")
-BLOCKFROST_EXTERNAL_URL = os.getenv("BLOCKFROST_EXTERNAL_URL", "https://cardano-mainnet.blockfrost.io/api/v0")
+IAGON_INSIGHT_MAINNET_URL = "https://mainnet.insight.iagon.com/api/v0"
+
+
+def _resolve_cardano_api_url(env_name: str) -> str:
+    raw = os.getenv(env_name, "").strip().rstrip("/")
+    if not raw or "blockfrost.io" in raw.lower():
+        return IAGON_INSIGHT_MAINNET_URL
+    return raw
+
+
+BLOCKFROST_BASE_URL = _resolve_cardano_api_url("BLOCKFROST_BASE_URL")
+BLOCKFROST_EXTERNAL_URL = _resolve_cardano_api_url("BLOCKFROST_EXTERNAL_URL")
 CEXPLORER_BASE_URL = "https://api.cexplorer.io/v1"
 BLOCKSTREAM_BASE_URL = "https://blockstream.info/api"
 MEMPOOL_BASE_URL = "https://mempool.space/api"  # Fallback for Bitcoin transactions
@@ -304,7 +315,8 @@ IPFS_GATEWAYS = [
 # (HTTP 403/429), so it is no longer first. Override with a comma-separated
 # list of https:// gateway prefixes ending in "/ipfs/".
 _DEFAULT_NFT_DISPLAY_IPFS_GATEWAYS = (
-    "https://ipfs.blockfrost.dev/ipfs/,"
+    "https://c-ipfs-gw.nmkr.io/ipfs/,"
+    "https://ipfs.filebase.io/ipfs/,"
     "https://gateway.pinata.cloud/ipfs/,"
     "https://ipfs.io/ipfs/,"
     "https://dweb.link/ipfs/"

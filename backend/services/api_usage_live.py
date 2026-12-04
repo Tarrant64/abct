@@ -132,9 +132,45 @@ async def _fetch_blockfrost_usage() -> Optional[Dict]:
             "source": "self-hosted"
         }
 
-    api_key = await get_api_key("blockfrost")
+    api_key = ""
+    for _k in ("iagon", "blockfrost"):
+        try:
+            api_key = await get_api_key(_k)
+            if api_key:
+                break
+        except Exception:
+            pass
+    if not api_key:
+        import os
+        api_key = os.getenv("IAGON_API_KEY", "") or os.getenv("BLOCKFROST_API_KEY", "")
     if not api_key:
         return None
+
+    # Iagon Insight reports real-time usage & remaining credits via response headers (no /usage/metrics endpoint)
+    if "insight.iagon.com" in BLOCKFROST_EXTERNAL_URL.lower():
+        from services.http_client import iagon_quota_snapshot, record_iagon_headers
+        snap = iagon_quota_snapshot()
+        if snap.get("ratelimit_limit") is None:
+            client = get_client("blockfrost_usage", timeout=10.0)
+            probe = await client.get(
+                f"{BLOCKFROST_EXTERNAL_URL}/blocks/latest",
+                headers={"project_id": api_key},
+                timeout=10.0,
+            )
+            if probe.status_code != 200:
+                return None
+            record_iagon_headers(probe.headers)
+            snap = iagon_quota_snapshot()
+        limit = snap.get("ratelimit_limit") or 100000
+        rem = snap.get("ratelimit_remaining")
+        used = max(0, limit - rem) if rem is not None else 0
+        return {
+            "call_count": used,
+            "requests_limit": limit,
+            "credits_remaining": snap.get("credits_remaining"),
+            "period_label": "day",
+            "source": "live",
+        }
 
     client = get_client("blockfrost_usage", timeout=10.0)
     response = await client.get(

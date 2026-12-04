@@ -85,46 +85,36 @@ async def get_stake_address(address: str) -> Optional[str]:
 
 
 async def check_token_in_wallet(address: str, policy_id: str) -> list:
-    """Check if a wallet holds any tokens with the given policy ID via Blockfrost.
+    """Check if a wallet holds any tokens with the given policy ID via Iagon Insight / Blockfrost /addresses/{address}.
 
-    Args:
-        address: Cardano bech32 address
-        policy_id: The policy ID to look for
-
-    Returns:
-        List of matching assets with their quantities, or empty list
+    Reads `amount[]` directly from `/addresses/{address}` (2 credits on Iagon Insight;
+    `/addresses/{address}/assets` is not part of `/api/v0` and returns HTTP 404).
     """
     try:
         headers = await get_blockfrost_headers()
-        page = 1
+        response = await blockfrost_fetch(
+            f"/addresses/{address}",
+            headers=headers,
+            timeout=30.0,
+        )
+        if response.status_code == 404:
+            return []
+        if response.status_code != 200:
+            logger.error(f"Cardano address lookup error: {response.status_code}")
+            return []
+        body = response.json()
+        # Support both standard `/addresses/{addr}` dict (`{"amount": [...]}`) and legacy list mocks
+        assets = body.get("amount", []) if isinstance(body, dict) else (body if isinstance(body, list) else [])
         matched = []
-        while True:
-            response = await blockfrost_fetch(
-                f"/addresses/{address}/assets",
-                headers=headers,
-                params={"page": page, "count": 100},
-                timeout=30.0,
-            )
-            if response.status_code == 404:
-                break
-            if response.status_code != 200:
-                logger.error(f"Blockfrost assets error: {response.status_code}")
-                break
-            assets = response.json()
-            if not assets:
-                break
-            for asset in assets:
-                unit = asset.get("unit", "")
-                if unit.startswith(policy_id):
-                    matched.append({
-                        "unit": unit,
-                        "policy_id": policy_id,
-                        "asset_name_hex": unit[len(policy_id):],
-                        "quantity": int(asset.get("quantity", 0)),
-                    })
-            if len(assets) < 100:
-                break
-            page += 1
+        for asset in assets:
+            unit = asset.get("unit", "")
+            if unit and unit != "lovelace" and unit.startswith(policy_id):
+                matched.append({
+                    "unit": unit,
+                    "policy_id": policy_id,
+                    "asset_name_hex": unit[len(policy_id):],
+                    "quantity": int(asset.get("quantity", 0)),
+                })
         return matched
     except Exception as e:
         logger.error(f"check_token_in_wallet error: {e}")

@@ -786,7 +786,7 @@ async def import_env_file(env_content: str, user_id: int = Depends(verify_sessio
         'CMC_API_KEY': ('coinmarketcap', 'key'),
         'GRAPH_API_KEY': ('graph', 'key'),
         'BEACONCHAIN_API_KEY': ('beaconchain', 'key'),
-        'MAESTRO_API_KEY': ('maestro', 'key'),
+        'IAGON_API_KEY': ('iagon', 'key'),
         # Exchange keys
         'BINANCE_API_KEY': ('binance', 'key'),
         'BINANCE_API_SECRET': ('binance', 'secret'),
