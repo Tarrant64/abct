@@ -1130,7 +1130,7 @@ API calls are rate-limited per endpoint. Check response headers for limit inform
 ### 📊 API Health
 Monitor API utilization and service status at `/apis.html`
     """,
-    version="1.17.6",
+    version="2.0.0",
     contact={
         "name": "ABCT Project",
         "url": "https://github.com/Tarrant64/abct",

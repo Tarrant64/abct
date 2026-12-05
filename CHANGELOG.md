@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [2.0.0] - 2026-12-05
+
+### V2 Platform Release — Glass Dashboard, Security Hardening, Iagon Insight, BYOK Stocks & Mobile Companions
+
+**Added**
+- **V2 Glass Dashboard at `/`:** Promoted the redesigned V2 dashboard to the site root (`/`) with floating hover-expand rail, Lux & Terminal + Aurora / Cypherpunk / Light themes, protocol-accented DeFi tables, KPI watermarks, and refined allocation charts (classic dashboard remains available at `/legacy`).
+- **Cardano Iagon Insight Transport:** Migrated Blockfrost backend transport to Iagon Insight (`/api/v0`) alongside repaired Koios POST reconciliation (`koios_reconcile.py`).
+- **ToS-Clean Stocks & ETFs (SEC EDGAR + Personal BYOK):** Replaced scraped web quote feeds with public-domain U.S. SEC EDGAR ticker search (`10,348+` securities) and optional user-supplied personal API keys (Finnhub, Twelve Data, Tiingo, Alpha Vantage), plus stock history charts on mobile endpoints (`#79`, `#80`, `#84`).
+- **All-Holdings Source Attribution:** Holdings rows now expose `sources[]` detailing every contributing source type (`#78`).
+- **Security & Database Hardening:** `HttpOnly` session cookie auth, real DB session revocation on logout, `localStorage` token scrub, `connect_db` SQLite `busy_timeout`/WAL unification with `schema_migrations` ledger (`#82`), non-root `uvicorn` standalone Docker Compose, Nginx security headers, RepoBeagle/gitleaks config, and transitive dependency bumps (`#81`).
+
+**Removed**
+- **Legacy Flutter `mobile/` Source (`#83`):** Removed the legacy Flutter mobile directory from this public self-hosted server repository. Dedicated native **iOS / iPadOS / watchOS** (submitted to the Apple App Store, pending approval) and upcoming **Android** companion apps are now maintained privately and connect directly to this server.
+- **Defunct / Non-Compliant Providers:** Removed TapTools and all scraped stock quote/logo domains (`quote.cnbc.com`, `finance.yahoo.com`, `api.nasdaq.com`, `assets.parqet.com`, `financialmodelingprep.com`).
 
 ### Koios reconciliation fix (ABCT-KOIOS-RESOLVE-20261121)
 
