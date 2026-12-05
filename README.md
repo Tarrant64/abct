@@ -2,8 +2,7 @@
 
 Personal multi-chain portfolio tracker built Cardano-first.
 
-![Version](https://img.shields.io/badge/version-1.17.6-brightgreen.svg)
-![Build](https://img.shields.io/badge/build-1794935464-blue.svg)
+![Version](https://img.shields.io/badge/version-2.0.0-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.9+-green.svg)
 ![FastAPI](https://img.shields.io/badge/fastapi-0.133-teal.svg)
@@ -86,12 +85,15 @@ Protocol adapters detect positions automatically — no manual tracking needed:
 
 ## Companion Mobile, Tablet & Watch Apps (ABCT V2)
 
-This repository contains the **MIT open-source self-hosted ABCT server and web dashboard**.
+This repository contains the **MIT open-source self-hosted ABCT server and web dashboard**. Native mobile client source code is maintained privately outside this repository.
 
-Native **ABCT V2** apps for **iPhone, iPad, Foldable Duo, Apple Watch, and Android** are maintained separately and can:
-- Run standalone on-device in **Free Lite Mode** (no server needed),
-- Use zero-setup **ABCT Pro Cloud Edge**, or
-- Connect directly to **this self-hosted server** over LAN, VPN, or Cloudflare Tunnel + Access.
+Native **ABCT V2** apps connect seamlessly to this self-hosted server (or run completely standalone):
+- **iOS, iPadOS & watchOS:** Native SwiftUI app for iPhone, iPad, Foldable Duo, Home/Lock Screen widgets, and Apple Watch *(submitted to the Apple App Store — pending approval)*.
+- **Android:** Native Kotlin / Jetpack Compose app *(coming soon to Google Play)*.
+- **Three Ways to Run:**
+  - **Free Lite Mode:** Track public wallets directly on-device with zero servers required.
+  - **ABCT Pro Cloud Edge:** Stateless zero-storage cloud mode (`$1.99/mo`, `$14.99/yr` with 7-day free trial, or `$29.99` Lifetime).
+  - **Self-Hosted Mode:** Connect directly to **this self-hosted server** over LAN, Tailscale/VPN, or Cloudflare Tunnel + Access.
 
 Learn more at **[abettercryptotracker.com](https://abettercryptotracker.com)** and the **[Self-Hosted Setup Guide](https://abettercryptotracker.com/setup/)**.
 
@@ -196,17 +198,13 @@ See [SECURITY.md](SECURITY.md) for full details.
 
 ## What's New
 
-### Unreleased — Mobile/API Server Fixes (Nov 2026)
-- Unknown prices and 24h changes come back as `null` instead of a fake 0 (web and Flutter show a dash)
-- Staking positions say which wallet they belong to; every exchange (not just 7) is included in holdings and asset breakdowns, and an exchange with an expired cache is shown as stale instead of vanishing
-- Holdings use real token names; NFT detail returns `null` instead of "Unknown"
-- P&L summary has `computed_at` and a list of held assets with no cost basis; mobile P&L routes support ETag/304; a 409 on recompute names the running job
-- New `GET /api/mobile/analytics/fees` and `/analytics/staking-income` aggregates (fees at current price, flagged approximate; staking income only from stored data)
-- Wallet rename is validated (1-64 chars, no control characters), limited to your own wallets, and blocked in demo mode
-
-### Unreleased — NFT Names & Thumbnails (Nov 2026)
-- The NFT wall no longer shows "Unknown" for Cardano NFTs: names come from on-chain metadata (resolved in the background, once per NFT), else the decoded asset name; the API returns `null` (not "Unknown") when there is no name, and the wall shows "Untitled NFT"
-- Thumbnail and mobile image routes generate a small image on demand instead of sending the multi-MB original (415 if an image cannot be resized)
+### v2.0.0 — V2 Platform Release: Glass Dashboard, Security Hardening, Iagon Insight, BYOK Stocks & Mobile Companions (Dec 2026)
+- **V2 Glass Dashboard at `/`:** Redesigned glass UI promoted to the site root with hover-expand floating rail, Lux & Terminal + Aurora / Cypherpunk / Light themes, protocol-accented DeFi tables, KPI watermarks, and refined allocation charts (classic dashboard remains at `/legacy`).
+- **Companion Native Mobile Apps (Private Repos):** Legacy Flutter `mobile/` source removed from this public server repo in favor of dedicated native **iOS / iPadOS / watchOS** (submitted to the Apple App Store, pending approval) and upcoming **Android** companion apps that connect cleanly to this self-hosted backend.
+- **Cardano Infrastructure Upgrade:** Migrated Blockfrost transport to **Iagon Insight** (`/api/v0`), repaired **Koios** POST reconciliation (`koios_reconcile.py`) with local CIP-19 stake derivation, backfilled Cardano token decimals, and fully retired defunct TapTools.
+- **ToS-Clean Stocks & ETFs (SEC EDGAR + Personal BYOK):** Replaced all scraped web quote feeds with public-domain **U.S. SEC EDGAR** search (`10,348+` US securities) and optional user-supplied personal API keys (**Finnhub, Twelve Data, Tiingo, Alpha Vantage**), plus stock history charts on mobile endpoints.
+- **Security, Auth & Database Hardening:** `HttpOnly` session cookies, real DB session revocation on logout, `localStorage` token scrub, `connect_db` SQLite `busy_timeout`/WAL unification with `schema_migrations` ledger, non-root `uvicorn` standalone Docker Compose, Nginx security headers, RepoBeagle/gitleaks config, and transitive dependency security bumps.
+- **Mobile & Server API Parity:** `null` (not fake `0`) for unknown prices/24h changes, wallet attribution on staking positions (including BTC Karma), full 42-exchange coverage in holdings & `/api/mobile/exchanges/{name}`, `sources[]` attribution on all-holdings, on-demand NFT thumbnails (never serving multi-MB originals), real on-chain NFT names, `ETag`/304 on mobile P&L routes, `/api/mobile/analytics/fees` & `/analytics/staking-income`, and hardened wallet rename/clear endpoints.
 
 ### v1.17.6 — Dashboard Freshness (Nov 2026)
 - Editing a stock, custom token or wallet now shows on the main dashboard immediately (server caches are invalidated on every write), with no full SYNC needed
@@ -226,7 +224,7 @@ See [SECURITY.md](SECURITY.md) for full details.
 
 ### v1.17.0 — CIP-68 ADA Handle Fix, Wallet Reliability & Android Companion (Sep 2026)
 - **ADA Handle resolution fixed for CIP-68 handles**: adding a wallet by handle failed for the majority of handles in circulation today (any handle minted or upgraded since the standard moved to CIP-68) — the resolver now tries the CIP-68 asset id first and falls back to the legacy id, so both old- and new-style handles resolve (Issue #4, PR #6)
-- **Android app — initial version, build from source**: the mobile client (previously iOS/watchOS only) now has a working Android build — see [`mobile/README.md`](mobile/README.md); no pre-built APK in this release
+- **Android app — initial version (legacy Flutter):** superseded in v2.0.0 by the native mobile companion apps maintained separately
 - **Blockfrost Settings key honored everywhere**: DeFi, NFT, and custom-token lookups previously used only the environment-variable Blockfrost key instead of the one saved in Settings, so they failed whenever the self-hosted backend fell back to hosted Blockfrost; pending STRIKE rewards now load too (#7)
 - **Wallet reliability**: account-level ADA Handle detection and native-asset sourcing for grouped/stake-account wallets, periodic stake-key address rediscovery, atomic balance writes, and a valuation-zeroing key mismatch fixed
 - **Security**: SSRF blocked in the NFT image fetcher, and 9 state-changing NFT image/SSL endpoints now require authentication
@@ -351,6 +349,7 @@ Built with [FastAPI](https://fastapi.tiangolo.com/), [Chart.js](https://www.char
 **Pricing**: [CoinGecko](https://www.coingecko.com/), [CoinMarketCap](https://coinmarketcap.com/), [Coinbase](https://www.coinbase.com/), [CoinPaprika](https://coinpaprika.com/), [DefiLlama](https://defillama.com/)
 **Logos**: [LogoKit](https://logokit.com/), [Logostream](https://logostream.dev)
 **Exchanges** (42 total): [Coinbase](https://www.coinbase.com/cloud), [Binance](https://www.binance.com/), [Bybit](https://www.bybit.com/), [MEXC](https://www.mexc.com/), [Kraken](https://www.kraken.com/), [Gemini](https://www.gemini.com/), [OKX](https://www.okx.com/), [Bitget](https://www.bitget.com/), [Gate.io](https://www.gate.io/), [KuCoin](https://www.kucoin.com/), [Bitfinex](https://www.bitfinex.com/), [HTX](https://www.htx.com/), and 30 more
+**Stocks & ETFs**: [U.S. SEC EDGAR](https://www.sec.gov/edgar) (public-domain ticker search) + optional personal BYOK keys ([Finnhub](https://finnhub.io/), [Twelve Data](https://twelvedata.com/), [Tiingo](https://www.tiingo.com/), [Alpha Vantage](https://www.alphavantage.co/))
 **Privacy**: [Midnight Network](https://midnight.network/) (NIGHT token support)
 
 For detailed API information including rate limits and pricing, see [API Providers Guide](docs/API_PROVIDERS.md).
@@ -365,5 +364,5 @@ For detailed API information including rate limits and pricing, see [API Provide
 
 ---
 
-**Current Version:** v1.17.6 (BUILD 1794935464)
-**Last Updated:** November 17, 2026
+**Current Version:** v2.0.0
+**Last Updated:** December 5, 2026
