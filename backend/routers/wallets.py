@@ -475,6 +475,26 @@ async def get_wallet_assets_by_id(wallet_id: int, user_id: int = Depends(verify_
     if wallet['blockchain'] == 'cardano':
         from services import cardano_token_meta
         await cardano_token_meta.enrich_assets(enriched_assets)
+        # Fallback unit-level DexScreener pricing for any Cardano CNT still unpriced (missing registry ticker or unlisted ticker)
+        unpriced_units = [
+            a['asset_id'] for a in enriched_assets
+            if not a.get('total_value_usd') and a.get('asset_id') and float(a.get('actual_quantity') or 0) > 0
+        ]
+        if unpriced_units:
+            from services.dexscreener import get_cardano_unit_prices
+            unit_prices = await get_cardano_unit_prices(unpriced_units)
+            for a in enriched_assets:
+                aid = (a.get('asset_id') or '').lower()
+                if not a.get('total_value_usd') and aid in unit_prices:
+                    pusd = unit_prices[aid]
+                    aqty = float(a.get('actual_quantity') or 0)
+                    a['price_usd'] = pusd
+                    a['total_value_usd'] = aqty * pusd
+                    if ada_price_usd and ada_price_usd > 0:
+                        a['price_ada'] = pusd / ada_price_usd
+                        a['total_ada'] = (aqty * pusd) / ada_price_usd
+                        a['price_native'] = pusd / ada_price_usd
+                        a['total_native'] = (aqty * pusd) / ada_price_usd
 
     # Get wallet balance for native coin
     wallet_balance = await get_wallet_balance(wallet_id)
@@ -860,6 +880,11 @@ async def _refresh_wallet_balance(wallet: dict) -> dict:
                                 }
                                 for pos in portfolio['positions']
                             ]
+                            # Enrich & persist token_metadata (ticker, name, decimals) for account-wide assets too
+                            try:
+                                account_assets = await cardano_service._enrich_native_assets(account_assets)
+                            except Exception as e:
+                                logger.debug(f"Account native asset metadata enrichment skipped: {e}")
                             await save_native_assets(wallet_id, account_assets)
                             # Restored: this ran on the old per-address
                             # fetch and went inert once that fetch stopped

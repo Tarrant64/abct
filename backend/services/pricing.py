@@ -196,6 +196,19 @@ CARDANO_TOKEN_POLICIES = {
     'XER': ('6d06570ddd778ec7c0cca09d381eca194e90c8cffa7582879735dbde', '584552'),
     'NIGHT': ('0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa', '4e49474854'),
     'FLOW': ('2d9db8a89f074aa045eab177f23a3395f62ced8b53499a9e4ad46c80', '464c4f57'),
+    'SURF': ('2d9db8a89f074aa045eab177f23a3395f62ced8b53499a9e4ad46c80', '464c4f57'),
+    'RSERG': ('04b95368393c821f180deee8229fbd941baaf9bd748ebcdbf7adbb14', '7273455247'),
+    'NMKR': ('5dac8536653edc12f6f5e1045d8164b9f59998d3bdc300fc92843489', '4e4d4b52'),
+    'DRIP': ('af2e27f580f7f08e93190a81f72462f153026d06450924726645891b', '44524950'),
+    'WRT': ('c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073', '57696e67526964657273'),
+    'VYFI': ('804f5544c1962a40546827cab750a88404dc7108c0f588b72c2e2c91', '56594649'),
+    'COPI': ('b6a7467ea1deb012808ef4e87b5ff371e85f7142d7b356a40d9b42a0', '436f726e75636f70696173205b76696120436861696e506f72742e696f5d'),
+    'HOSKY': ('a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235', '484f534b59'),
+    'WMTX': ('e5a42a1a1d3d1da71b0449663c32798725888d2eb0843c4dabeca05a', '576f726c644d6f62696c65546f6b656e58'),
+    'BOOK': ('51a5e236c4de3af2b8020442e2a26f454fda3b04cb621c1294a0ef34', '424f4f4b'),
+    'NTX': ('edfd7a1d77bcb8b884c474bdc92a16002d1fb720e454fa6e99344479', '4e5458'),
+    'LENFI': ('8fef2d34078659493ce161a6c7fba4b56afefa8535296a5743f69587', '41414441'),
+    'USDM': ('c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad', '0014df105553444d'),
 }
 
 # Major coins that can be priced by multiple sources
@@ -528,9 +541,9 @@ class PricingService:
         try:
             from services.dexscreener import (get_cardano_token_data,
                                               to_price_cache_entry)
-            want = [s for s in symbols
-                    if self.cache.get(s.upper(), {}).get('usd', 0) > 0]
-            ds = await get_cardano_token_data(want)
+            # Query DexScreener for ALL requested Cardano tokens (both enriching 24h change on
+            # DefiLlama-priced tokens AND pricing CNTs like SURF/rsERG/NMKR that DefiLlama misses).
+            ds = await get_cardano_token_data(symbols)
             for sym, data in ds.items():
                 entry = to_price_cache_entry(data)
                 prev = self.cache.get(sym) or {}

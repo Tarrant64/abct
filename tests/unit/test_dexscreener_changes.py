@@ -98,7 +98,38 @@ def test_cardano_route_enriches_after_defillama_fallback():
         "cardano route must consult DexScreener for 24h changes"
     assert body.index("_fetch_from_defillama") < body.index("get_cardano_token_data"), \
         "enrichment runs after the price fallbacks so it can attach changes to any priced token"
+    assert "get_cardano_token_data(symbols)" in body, \
+        "DexScreener must query all requested Cardano symbols so DefiLlama misses (SURF, RSERG, NMKR) get priced"
     assert "self.cache[sym] = entry" in body
+
+
+def test_rebranded_policy_unit_matches_both_flow_and_surf():
+    from services.pricing import CARDANO_TOKEN_POLICIES
+    from services.defi import DeFiService
+    assert "SURF" in CARDANO_TOKEN_POLICIES
+    assert "RSERG" in CARDANO_TOKEN_POLICIES
+    assert "NMKR" in CARDANO_TOKEN_POLICIES
+
+    surf_unit = "".join(CARDANO_TOKEN_POLICIES["SURF"]).lower()
+    payload = {"pairs": [{
+        "chainId": "cardano",
+        "dexId": "minswap",
+        "priceUsd": "0.044",
+        "baseToken": {"address": surf_unit, "symbol": "SURF"},
+        "priceChange": {"h24": 1.25},
+        "liquidity": {"usd": 92000},
+        "volume": {"h24": 12000},
+    }]}
+    out = parse_pairs(payload, ["FLOW", "SURF"], unit_to_symbols={surf_unit: ["FLOW", "SURF"]})
+    assert out["SURF"]["price"] == 0.044
+    assert out["FLOW"]["price"] == 0.044
+
+    import bech32
+    ds = DeFiService()
+    key_addr = bech32.bech32_encode("addr", bech32.convertbits([0x01] + [0x11] * 28 + [0x22] * 28, 8, 5))
+    script_addr = bech32.bech32_encode("addr", bech32.convertbits([0x11] + [0x33] * 28 + [0x22] * 28, 8, 5))
+    assert ds._get_payment_credential(key_addr) == "11" * 28
+    assert ds._get_payment_credential(script_addr) is None
 
 
 def _read_route():

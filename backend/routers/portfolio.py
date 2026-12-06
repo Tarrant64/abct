@@ -189,6 +189,7 @@ async def calculate_wallet_native_assets_value(wallet_id: int, blockchain: str, 
         return 0.0
 
     total_value_usd = 0.0
+    unpriced_cardano: list = []
 
     for asset in assets:
         raw_qty = float(asset.get('quantity') or 0)
@@ -198,8 +199,7 @@ async def calculate_wallet_native_assets_value(wallet_id: int, blockchain: str, 
         if actual_qty == 0:
             continue
 
-        # Ticker-based pricing -- the only real pricing path currently
-        # available for Cardano (and every other chain's) native assets.
+        # Ticker-based pricing first
         priced = False
         if asset.get('ticker'):
             try:
@@ -210,19 +210,32 @@ async def calculate_wallet_native_assets_value(wallet_id: int, blockchain: str, 
             except Exception:
                 pass
 
-        if not priced:
-            # Explicit, not silent: an asset with no ticker match anywhere
-            # (or a ticker whose price lookup failed/returned nothing)
-            # contributes $0 to the total the exact same way a genuinely
-            # worthless asset would -- log it so "why is my total lower
-            # than expected" is answerable from logs instead of requiring
-            # a DB query, the same lesson as the balance anomaly guard
-            # (ABCT-BALANCE-GUARD-20260919).
+        if not priced and blockchain == 'cardano' and asset.get('asset_id'):
+            unpriced_cardano.append((asset, actual_qty))
+        elif not priced:
             logger.info(
                 "Native asset unpriced: wallet=%s asset_id=%s ticker=%s -- "
                 "contributing $0 to portfolio value",
                 wallet_id, asset.get('asset_id'), asset.get('ticker'),
             )
+
+    if unpriced_cardano:
+        try:
+            from services.dexscreener import get_cardano_unit_prices
+            unit_prices = await get_cardano_unit_prices([a.get('asset_id', '') for a, _ in unpriced_cardano])
+        except Exception:
+            unit_prices = {}
+        for asset, actual_qty in unpriced_cardano:
+            aid = (asset.get('asset_id') or '').lower()
+            pusd = unit_prices.get(aid, 0.0)
+            if pusd > 0:
+                total_value_usd += actual_qty * pusd
+            else:
+                logger.info(
+                    "Native asset unpriced: wallet=%s asset_id=%s ticker=%s -- "
+                    "contributing $0 to portfolio value",
+                    wallet_id, asset.get('asset_id'), asset.get('ticker'),
+                )
 
     return total_value_usd
 
