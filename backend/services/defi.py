@@ -1015,6 +1015,12 @@ class DeFiService:
             if decoded is None or len(decoded) < 29:
                 return None
 
+            # CIP-19: only extract user key-hash payment credentials (types 0, 2, 6),
+            # never shared DApp script-hash Franken addresses (types 1, 3, 7)
+            addr_type = (decoded[0] >> 4) & 0x0f
+            if addr_type not in (0, 2, 6):
+                return None
+
             # First byte is header, next 28 bytes are payment credential
             return bytes(decoded[1:29]).hex()
 

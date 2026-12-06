@@ -2226,9 +2226,28 @@ async def get_mobile_wallet_sources(
     sources = await get_wallet_sources(user_id=user_id, active_only=True)
     latest_values = await _get_latest_source_values(user_id)
 
+    # Include priced native tokens (CNTs/ERC-20s/SPLs) in each on-chain wallet card's displayed value
+    # so CNT-heavy Cardano wallets (e.g. $myrealfi holding STRIKE, IAG, SURF, XER, rsERG) show full wallet value.
+    onchain_sources = [s for s in sources if s.get("source_type") == "on_chain" and s.get("wallet_id")]
+    token_vals = await asyncio.gather(
+        *[
+            portfolio.calculate_wallet_native_assets_value(
+                s["wallet_id"], s.get("chain") or "cardano", user_id
+            )
+            for s in onchain_sources
+        ],
+        return_exceptions=True,
+    )
+    wallet_token_usd = {
+        s["id"]: (float(v) if isinstance(v, (int, float)) and v > 0 else 0.0)
+        for s, v in zip(onchain_sources, token_vals)
+    }
+
     mobile_sources = []
     for source in sources:
         latest = latest_values.get(source["id"], {})
+        native_usd = float(latest.get("latest_value_usd", 0) or 0)
+        tokens_usd = wallet_token_usd.get(source["id"], 0.0)
         mobile_sources.append({
             "id": source["id"],
             "source_type": source["source_type"],
@@ -2240,7 +2259,9 @@ async def get_mobile_wallet_sources(
             # /portfolio/all-holdings.exchanges and wallet-breakdown sources
             "exchange_id": (source["source_key"] if source["source_type"] == "exchange" else None),
             "is_active": bool(source.get("is_active", 1)),
-            "latest_value_usd": round(float(latest.get("latest_value_usd", 0) or 0), 2),
+            "native_coin_value_usd": round(native_usd, 2),
+            "native_tokens_value_usd": round(tokens_usd, 2),
+            "latest_value_usd": round(native_usd + tokens_usd, 2),
             "latest_date": latest.get("latest_date"),
             "icon_url": _source_icon_url(source),
         })
