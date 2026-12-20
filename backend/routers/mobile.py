@@ -2835,7 +2835,7 @@ async def get_mobile_price_chart(
         from database import get_manual_stock_by_symbol, get_stock_price_history
         stock_row = await get_manual_stock_by_symbol(symbol)
         if stock_row:
-            days_map = {"1h": 5, "24h": 5, "1d": 5, "7d": 10, "30d": 40, "90d": 95, "1y": 365, "all": 365}
+            days_map = {"1h": 5, "24h": 5, "1d": 5, "7d": 10, "30d": 40, "90d": 95, "1y": 365, "all": 1825}
             bars = await get_stock_price_history(symbol, days_map.get(range, 10))
             if len(bars) < 5:
                 from services.stock_data import stock_data_service
@@ -2867,65 +2867,107 @@ async def get_mobile_price_chart(
         "30d": 30,
         "90d": 90,
         "1y": 365,
-        "all": 365
+        "all": 1825
     }
     days = range_to_days.get(range, 7)
 
-    # 1. Try CoinGecko first (has OHLC data)
-    ohlcv_data = await fetch_ohlcv_coingecko(symbol, days)
+    async def _fetch_defillama_chart() -> list:
+        from services.pricing import CARDANO_TOKEN_POLICIES, resolve_coingecko_id
+        candidate_keys = []
+        cg_id = SYMBOL_TO_COINGECKO.get(symbol.upper())
+        if not cg_id:
+            cg_id = await resolve_coingecko_id(symbol.upper())
+        if cg_id:
+            candidate_keys.append(f"coingecko:{cg_id}")
+        cnt_meta = CARDANO_TOKEN_POLICIES.get(symbol.upper())
+        if cnt_meta:
+            policy_id, asset_name_hex = cnt_meta
+            candidate_keys.append(f"cardano:{policy_id}{asset_name_hex}")
+        if not candidate_keys:
+            return []
 
-    if ohlcv_data:
-        # CoinGecko format: [timestamp_ms, open, high, low, close]
-        for candle in ohlcv_data:
-            formatted_data.append({
-                "timestamp": int(candle[0]) // 1000,  # Convert ms to seconds
-                "open": round(candle[1], 6),
-                "high": round(candle[2], 6),
-                "low": round(candle[3], 6),
-                "close": round(candle[4], 6),
-                "volume": 0  # CoinGecko OHLC doesn't include volume
-            })
-        chart_source = "CoinGecko"
-        logger.info(f"Fetched {len(formatted_data)} OHLCV points from CoinGecko for {symbol}")
+        if days <= 1:
+            dl_params = {"span": 48, "period": "30m", "searchWidth": 1800}
+        elif days <= 7:
+            dl_params = {"span": 84, "period": "2h", "searchWidth": 7200}
+        elif days <= 30:
+            dl_params = {"span": 90, "period": "8h"}
+        elif days <= 90:
+            dl_params = {"span": 90, "period": "1d"}
+        elif days <= 365:
+            dl_params = {"span": 182, "period": "2d"}
+        else:
+            dl_params = {"span": 240, "period": "3d"}
+
+        dl_client = get_client("defilama", timeout=15.0)
+        for coin_key in candidate_keys:
+            dl_resp = await dl_client.get(
+                f"https://coins.llama.fi/chart/{coin_key}",
+                params=dl_params
+            )
+            if dl_resp.status_code != 200:
+                continue
+            dl_data = dl_resp.json()
+            prices = dl_data.get('coins', {}).get(coin_key, {}).get('prices', [])
+            if len(prices) >= 2:
+                rows = []
+                for entry in prices:
+                    ts = entry.get('timestamp', 0)
+                    price = float(entry.get('price', 0))
+                    if ts > 0 and price > 0:
+                        rows.append({
+                            "timestamp": ts,
+                            "open": round(price, 6),
+                            "high": round(price, 6),
+                            "low": round(price, 6),
+                            "close": round(price, 6),
+                            "volume": 0
+                        })
+                if len(rows) >= 2:
+                    return rows
+        return []
+
+    # For 'all' (5-year window), prefer DeFiLlama first since CoinGecko OHLC caps at 365 days.
+    if not formatted_data and days > 365:
+        try:
+            dl_rows = await _fetch_defillama_chart()
+            if dl_rows:
+                formatted_data = dl_rows
+                chart_source = "DefiLlama"
+                logger.info(f"Fetched {len(formatted_data)} 5y points from DefiLlama for {symbol}")
+        except Exception as e:
+            logger.warning(f"DefiLlama 5y chart fetch failed for {symbol}: {e}")
+
+    # 1. Try CoinGecko first (has OHLC data; never run for already-populated manual stock/ETF bars)
+    if not formatted_data:
+        cg_days = min(days, 365)
+        ohlcv_data = await fetch_ohlcv_coingecko(symbol, cg_days)
+
+        if ohlcv_data:
+            # CoinGecko format: [timestamp_ms, open, high, low, close]
+            for candle in ohlcv_data:
+                formatted_data.append({
+                    "timestamp": int(candle[0]) // 1000,  # Convert ms to seconds
+                    "open": round(candle[1], 6),
+                    "high": round(candle[2], 6),
+                    "low": round(candle[3], 6),
+                    "close": round(candle[4], 6),
+                    "volume": 0  # CoinGecko OHLC doesn't include volume
+                })
+            chart_source = "CoinGecko"
+            logger.info(f"Fetched {len(formatted_data)} OHLCV points from CoinGecko for {symbol}")
 
     # 2. (removed) Charli3 fallback retired 2026-11-24 — API defunkt (503)
 
-    # 3. Try DefiLlama (free, unlimited, no auth needed)
+    # 3. Try DefiLlama (free, unlimited, no auth needed; supports searchWidth and cardano:{unit} fallback)
     if not formatted_data:
         logger.info(f"Trying DefiLlama for {symbol}")
         try:
-            cg_id = SYMBOL_TO_COINGECKO.get(symbol.upper())
-            if not cg_id:
-                from services.pricing import resolve_coingecko_id
-                cg_id = await resolve_coingecko_id(symbol.upper())
-            if cg_id:
-                dl_client = get_client("defilama", timeout=15.0)
-                now_ts = int(datetime.utcnow().timestamp())
-                from_ts = now_ts - (days * 86400)
-                period = "1d" if days > 7 else "1h"
-                span = days if period == "1d" else days * 24
-                dl_resp = await dl_client.get(
-                    f"https://coins.llama.fi/chart/coingecko:{cg_id}",
-                    params={"start": from_ts, "span": span, "period": period}
-                )
-                if dl_resp.status_code == 200:
-                    dl_data = dl_resp.json()
-                    coin_key = f"coingecko:{cg_id}"
-                    prices = dl_data.get('coins', {}).get(coin_key, {}).get('prices', [])
-                    if prices:
-                        for entry in prices:
-                            ts = entry.get('timestamp', 0)
-                            price = float(entry.get('price', 0))
-                            formatted_data.append({
-                                "timestamp": ts,
-                                "open": round(price, 6),
-                                "high": round(price, 6),
-                                "low": round(price, 6),
-                                "close": round(price, 6),
-                                "volume": 0
-                            })
-                        chart_source = "DefiLlama"
-                        logger.info(f"Fetched {len(formatted_data)} points from DefiLlama for {symbol}")
+            dl_rows = await _fetch_defillama_chart()
+            if dl_rows:
+                formatted_data = dl_rows
+                chart_source = "DefiLlama"
+                logger.info(f"Fetched {len(formatted_data)} points from DefiLlama for {symbol}")
         except Exception as e:
             logger.warning(f"DefiLlama chart fetch failed for {symbol}: {e}")
 

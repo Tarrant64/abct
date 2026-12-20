@@ -17,7 +17,12 @@ import sys
 from database import connect_db
 sys.path.insert(0, str(__file__).rsplit('/', 2)[0])
 from config import BLOCKFROST_BASE_URL
-from services.http_client import get_client, blockfrost_fetch
+from services.http_client import (
+    get_client,
+    blockfrost_fetch,
+    record_iagon_auth_error,
+    is_iagon_auth_in_cooldown,
+)
 from services.api_key_manager import APIKeyManager
 
 # Shared Blockfrost key resolver: DB-stored key (Settings page) first, env
@@ -527,12 +532,23 @@ class DeFiService:
         try:
             # Get all UTXOs
             hdrs = await self._get_headers()
+            if is_iagon_auth_in_cooldown(hdrs):
+                return None
             logger.info(f"[DeFi] Fetching UTXOs for {address[:20]}... API key present: {bool(hdrs.get('project_id'))}")
             response = await blockfrost_fetch(
                 f"/addresses/{address}/utxos",
                 headers=hdrs,
                 timeout=30.0
             )
+
+            if response.status_code in (402, 403):
+                if record_iagon_auth_error(response.status_code, hdrs):
+                    logger.warning(
+                        f"[DeFi] Iagon Insight returned HTTP {response.status_code} ({response.text[:160]}) — "
+                        "configure your Iagon Insight key in Settings -> APIs -> Iagon Insight or set IAGON_API_KEY. "
+                        "Suppressing repeated auth errors for 60s."
+                    )
+                return None
 
             if response.status_code != 200:
                 logger.error(f"[DeFi] Failed to get UTXOs for {address[:20]}...: HTTP {response.status_code} - {response.text[:200]}")
@@ -1313,8 +1329,9 @@ class DeFiService:
     async def get_strike_staking(self, address: str, payment_creds: Optional[List[str]] = None) -> Optional[Dict]:
         """
         Get Strike Finance staking positions for an address.
-        Queries the Strike staking contract for UTxOs with matching user NFT.
-        Uses parallel page fetching to handle large contract state (1000+ UTxOs).
+        Uses 1-call indexed NFT lookup (`/addresses/{contract}/utxos/{nft_policy}{cred}`)
+        for Iagon Insight / Blockfrost, falling back to bounded parallel page scan
+        only if the endpoint does not support or honor asset filtering.
 
         payment_creds: optional stake-account-wide credential set — staking
         NFT asset names are payment credentials, matched locally.
@@ -1324,84 +1341,142 @@ class DeFiService:
             if not creds:
                 return None
             payment_cred = next(iter(creds))  # for log lines only
+            hdrs = await self._get_headers()
+            if is_iagon_auth_in_cooldown(hdrs):
+                return None
 
-            client = get_client("blockfrost", timeout=15.0)
+            # Fast path: 1-call indexed lookup per payment credential
             sem = asyncio.Semaphore(5)
 
-            async def fetch_page(pg):
+            async def fetch_indexed(cred: str):
+                nft_unit = f"{STRIKE_STAKING_NFT_POLICY}{cred}"
                 async with sem:
                     try:
                         resp = await blockfrost_fetch(
-                            f"/addresses/{STRIKE_STAKING_ADDRESS}/utxos",
-                            headers=await self._get_headers(),
-                            params={"count": 100, "page": pg},
-                            timeout=15.0
+                            f"/addresses/{STRIKE_STAKING_ADDRESS}/utxos/{nft_unit}",
+                            headers=hdrs,
+                            timeout=15.0,
                         )
-                        if resp.status_code == 200:
-                            return resp.json()
-                        elif resp.status_code == 404:
-                            return []
-                        else:
-                            logger.warning(f"[Strike] Page {pg} returned HTTP {resp.status_code}")
-                            return None
                     except Exception as e:
-                        logger.warning(f"[Strike] Page {pg} fetch failed: {e}")
-                        return None
+                        logger.warning(f"[Strike] Indexed lookup failed for {cred[:12]}...: {e}")
+                        return ("fallback", [])
 
-            # Fetch first page, then remaining in parallel.
-            # None = fetch failure; [] = the contract simply has no more pages.
-            first_page = await fetch_page(1)
-            if first_page is None:
+                    if resp.status_code in (402, 403):
+                        if record_iagon_auth_error(resp.status_code, hdrs):
+                            logger.warning(
+                                f"[Strike] Iagon Insight returned HTTP {resp.status_code} — "
+                                "configure Iagon Insight key in Settings or IAGON_API_KEY. "
+                                "Suppressing repeated auth errors for 60s."
+                            )
+                        return ("auth_error", [])
+                    if resp.status_code == 404:
+                        return ("ok", [])
+                    if resp.status_code == 200:
+                        rows = resp.json()
+                        if not isinstance(rows, list):
+                            return ("fallback", [])
+                        # Verify the server actually filtered by nft_unit (guards against
+                        # unfiltered mirrors returning arbitrary page 1 UTxOs).
+                        for u in rows:
+                            has_nft = any(a.get("unit") == nft_unit for a in u.get("amount", []))
+                            if not has_nft:
+                                return ("fallback", [])
+                        return ("ok", rows)
+                    return ("fallback", [])
+
+            indexed_results = await asyncio.gather(*[fetch_indexed(c) for c in sorted(creds)])
+            if any(status == "auth_error" for status, _ in indexed_results):
                 return None
 
-            remaining = await asyncio.gather(
-                *[fetch_page(pg) for pg in range(2, 16)],
-                return_exceptions=True
-            )
+            if all(status == "ok" for status, _ in indexed_results):
+                all_utxos = [u for _, rows in indexed_results for u in rows]
+                saw_terminator = True
+                unrecovered_pages = []
+                logger.info(f"[Strike] Indexed lookup returned {len(all_utxos)} matching UTxO(s) for {len(creds)} cred(s)")
+            else:
+                # Fallback: legacy parallel page scan
+                async def fetch_page(pg):
+                    async with sem:
+                        try:
+                            resp = await blockfrost_fetch(
+                                f"/addresses/{STRIKE_STAKING_ADDRESS}/utxos",
+                                headers=hdrs,
+                                params={"count": 100, "page": pg},
+                                timeout=15.0
+                            )
+                            if resp.status_code in (402, 403):
+                                if record_iagon_auth_error(resp.status_code, hdrs):
+                                    logger.warning(
+                                        f"[Strike] Iagon Insight returned HTTP {resp.status_code} — "
+                                        "aborting page scan."
+                                    )
+                                return "auth_error"
+                            if resp.status_code == 200:
+                                return resp.json()
+                            elif resp.status_code == 404:
+                                return []
+                            else:
+                                logger.warning(f"[Strike] Page {pg} returned HTTP {resp.status_code}")
+                                return None
+                        except Exception as e:
+                            logger.warning(f"[Strike] Page {pg} fetch failed: {e}")
+                            return None
 
-            # A page terminator (empty page or short page, i.e. < 100 UTxOs)
-            # proves the scan reached the END of the contract inside the
-            # fixed 15-page window. Without one, the contract may extend
-            # past the window and an empty match can never be confirmed.
-            saw_terminator = len(first_page) < 100
+                first_page = await fetch_page(1)
+                if first_page is None or first_page == "auth_error":
+                    return None
 
-            all_utxos = list(first_page)
-            failed_pages = []
-            for i, result in enumerate(remaining):
-                pg = i + 2
-                if isinstance(result, Exception):
-                    logger.warning(f"[Strike] Page {pg} raised exception: {result}")
-                    failed_pages.append(pg)
-                elif result is None:
-                    failed_pages.append(pg)
-                else:
-                    if len(result) < 100:
-                        saw_terminator = True
-                    all_utxos.extend(result)
+                remaining = await asyncio.gather(
+                    *[fetch_page(pg) for pg in range(2, 16)],
+                    return_exceptions=True
+                )
 
-            unrecovered_pages = []
-            if failed_pages:
-                logger.info(f"[Strike] Retrying {len(failed_pages)} failed pages sequentially...")
-                for pg in failed_pages:
-                    try:
-                        result = await fetch_page(pg)
-                        if result is None:
+                saw_terminator = len(first_page) < 100
+                all_utxos = list(first_page)
+                failed_pages = []
+                for i, result in enumerate(remaining):
+                    pg = i + 2
+                    if result == "auth_error":
+                        return None
+                    if isinstance(result, Exception) or result is None:
+                        if isinstance(result, Exception):
+                            logger.warning(f"[Strike] Page {pg} raised exception: {result}")
+                        failed_pages.append(pg)
+                    else:
+                        if len(result) < 100:
+                            saw_terminator = True
+                        all_utxos.extend(result)
+
+                unrecovered_pages = []
+                if failed_pages:
+                    logger.info(f"[Strike] Retrying {len(failed_pages)} failed pages sequentially...")
+                    for pg in failed_pages:
+                        try:
+                            result = await fetch_page(pg)
+                            if result == "auth_error":
+                                return None
+                            if result is None:
+                                unrecovered_pages.append(pg)
+                            else:
+                                if len(result) < 100:
+                                    saw_terminator = True
+                                all_utxos.extend(result)
+                        except Exception as e:
+                            logger.warning(f"[Strike] Retry page {pg} failed: {e}")
                             unrecovered_pages.append(pg)
-                        else:
-                            if len(result) < 100:
-                                saw_terminator = True
-                            all_utxos.extend(result)
-                    except Exception as e:
-                        logger.warning(f"[Strike] Retry page {pg} failed: {e}")
-                        unrecovered_pages.append(pg)
 
-            logger.info(f"[Strike] Scanned {len(all_utxos)} UTxOs for PKH {payment_cred[:16]}...")
+                logger.info(f"[Strike] Scanned {len(all_utxos)} UTxOs for PKH {payment_cred[:16]}...")
 
-            # Search for UTxOs with user's staking NFT
+            # Search for UTxOs with user's staking NFT (dedup by tx_hash#output_index)
             total_staked = 0
             positions = []
+            seen_utxos = set()
 
             for utxo in all_utxos:
+                ref = (utxo.get('tx_hash'), utxo.get('output_index'))
+                if ref in seen_utxos:
+                    continue
+                seen_utxos.add(ref)
                 has_user_nft = False
                 strike_amount = 0
 

@@ -1524,15 +1524,22 @@ async def get_all_wallets(user_id: int = None):
         return [dict(row) for row in rows]
 
 
+async def _has_users_table(db: aiosqlite.Connection) -> bool:
+    cursor = await db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1"
+    )
+    return (await cursor.fetchone()) is not None
+
+
 async def get_wallets_due_for_bgsync(bucket: int, bucket_count: int, skip_recent_minutes: int):
     """Wallets due for a background balance sync this cycle (ABCT-BGSYNC-20260919).
 
-    Explicitly queries across ALL users -- deliberately does NOT go through
+    Explicitly queries across ALL non-demo users -- deliberately does NOT go through
     get_all_wallets()'s get_current_user_id() fallback, since that's a
     process-global mutable (not a per-request contextvar) and this is a
-    background job with no request context to scope to; depending on that
-    fallback landing on None would be fragile if someone ever wires up
-    set_current_user_id() for per-request scoping later.
+    background job with no request context to scope to. Demo accounts
+    (users.is_demo = 1 or username = 'demo') are always excluded so synthetic
+    addresses never hit external blockchain RPCs.
 
     A wallet is due when (wallet_id % bucket_count) == bucket AND its most
     recent balances row (if any) is older than skip_recent_minutes -- a
@@ -1541,29 +1548,55 @@ async def get_wallets_due_for_bgsync(bucket: int, bucket_count: int, skip_recent
     cutoff = datetime.now() - timedelta(minutes=skip_recent_minutes)
     async with connect_db() as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute("""
-            SELECT w.*
-            FROM wallets w
-            WHERE (w.id % ?) = ?
-            AND NOT EXISTS (
-                SELECT 1 FROM balances b
-                WHERE b.wallet_id = w.id
-                AND b.updated_at > ?
-            )
-            ORDER BY w.id
-        """, (bucket_count, bucket, cutoff))
+        if await _has_users_table(db):
+            cursor = await db.execute("""
+                SELECT w.*
+                FROM wallets w
+                LEFT JOIN users u ON u.id = w.user_id
+                WHERE (w.id % ?) = ?
+                AND COALESCE(u.is_demo, 0) = 0
+                AND LOWER(COALESCE(u.username, '')) != 'demo'
+                AND NOT EXISTS (
+                    SELECT 1 FROM balances b
+                    WHERE b.wallet_id = w.id
+                    AND b.updated_at > ?
+                )
+                ORDER BY w.id
+            """, (bucket_count, bucket, cutoff))
+        else:
+            cursor = await db.execute("""
+                SELECT w.*
+                FROM wallets w
+                WHERE (w.id % ?) = ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM balances b
+                    WHERE b.wallet_id = w.id
+                    AND b.updated_at > ?
+                )
+                ORDER BY w.id
+            """, (bucket_count, bucket, cutoff))
         rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
 
 async def count_wallets_in_bucket(bucket: int, bucket_count: int) -> int:
-    """Total wallets in a given bgsync bucket, regardless of recency --
+    """Total non-demo wallets in a given bgsync bucket, regardless of recency --
     used alongside get_wallets_due_for_bgsync() to report an accurate
     skipped-as-recent count for cycle observability (ABCT-BGSYNC-20260919)."""
     async with connect_db() as db:
-        cursor = await db.execute(
-            "SELECT COUNT(*) FROM wallets WHERE (id % ?) = ?", (bucket_count, bucket)
-        )
+        if await _has_users_table(db):
+            cursor = await db.execute("""
+                SELECT COUNT(*)
+                FROM wallets w
+                LEFT JOIN users u ON u.id = w.user_id
+                WHERE (w.id % ?) = ?
+                AND COALESCE(u.is_demo, 0) = 0
+                AND LOWER(COALESCE(u.username, '')) != 'demo'
+            """, (bucket_count, bucket))
+        else:
+            cursor = await db.execute(
+                "SELECT COUNT(*) FROM wallets WHERE (id % ?) = ?", (bucket_count, bucket)
+            )
         row = await cursor.fetchone()
         return row[0] if row else 0
 

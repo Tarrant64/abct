@@ -59,6 +59,41 @@ ASSET_TO_COINGECKO = {
     'XER': 'xerberus',
     'NIGHT': 'midnight-3',
     'FLOW': 'flow-lending',
+    'SURF': 'flow-lending',
+    'ZRO': 'layerzero',
+    'HYPE': 'hyperliquid',
+    'S': 'sonic-3',
+    'BERA': 'berachain-bera',
+    'MNT': 'mantle',
+    'RON': 'ronin',
+    'HOSKY': 'hosky',
+    'NMKR': 'nft-maker',
+    'VYFI': 'vyfinance',
+    'COPI': 'cornucopias',
+    'GERO': 'gerowallet',
+    'NTX': 'nunet',
+    'RSERG': 'ergo',
+    'W': 'wormhole',
+    'ENA': 'ethena',
+    'EIGEN': 'eigenlayer',
+    'PENDLE': 'pendle',
+    'JTO': 'jito-governance-token',
+    'BONK': 'bonk',
+    'WIF': 'dogwifcoin',
+    'PENGU': 'pudgy-penguins',
+    'LDO': 'lido-dao',
+    'AERO': 'aerodrome-finance',
+    'MORPHO': 'morpho',
+    'ENS': 'ethereum-name-service',
+    'GRT': 'the-graph',
+    'IMX': 'immutable-x',
+    'QNT': 'quant-network',
+    'STRK': 'starknet',
+    'ZK': 'zksync',
+    'CRV': 'curve-dao-token',
+    'MKR': 'maker',
+    'SKY': 'sky',
+    'IOT': 'helium-iot',
     # Chain native tokens
     'XRP': 'ripple',
     'HBAR': 'hedera-hashgraph',
@@ -232,8 +267,10 @@ class PricingService:
         self.cache: Dict[str, dict] = {}
         self.cache_duration = timedelta(minutes=5)
         self.last_fetch: Optional[datetime] = None
-        # CoinGecko cooldown: skip CoinGecko for 60s after a 429
+        # CoinGecko cooldown: escalating backoff on 429 (120s -> 300s -> 900s)
         self._coingecko_cooldown_until: Optional[datetime] = None
+        self._coingecko_429_streak: int = 0
+        self._coingecko_lock = asyncio.Lock()
         # Stale cache: backup of last known good prices for graceful degradation
         self._stale_cache: Dict[str, dict] = {}
         # CoinGecko API key (loaded from DB on first use)
@@ -462,21 +499,26 @@ class PricingService:
             return
 
         try:
-            client = get_client("coingecko", timeout=30.0)
-            cg_headers = await self._get_cg_headers()
-            cg_base = self._get_cg_base_url()
-            response = await fetch_with_retry(
-                client, "GET",
-                f"{cg_base}/coins/markets",
-                params={
-                    'ids': ','.join(cg_ids),
-                    'vs_currency': 'usd',
-                    'price_change_percentage': '1h,24h'
-                },
-                headers=cg_headers
-            )
+            async with self._coingecko_lock:
+                if self._coingecko_cooldown_until and datetime.now() < self._coingecko_cooldown_until:
+                    logger.info("Skipping CoinGecko (cooldown active)")
+                    return
+                client = get_client("coingecko", timeout=30.0)
+                cg_headers = await self._get_cg_headers()
+                cg_base = self._get_cg_base_url()
+                response = await client.get(
+                    f"{cg_base}/coins/markets",
+                    params={
+                        'ids': ','.join(cg_ids),
+                        'vs_currency': 'usd',
+                        'price_change_percentage': '1h,24h'
+                    },
+                    headers=cg_headers
+                )
 
             if response.status_code == 200:
+                self._coingecko_429_streak = 0
+                self._coingecko_cooldown_until = None
                 data = response.json()
                 for coin in data:
                     cg_id = coin.get('id')
@@ -498,8 +540,20 @@ class PricingService:
                         }
                 logger.info(f"CoinGecko: fetched prices for {len(data)} tokens")
             elif response.status_code == 429:
-                self._coingecko_cooldown_until = datetime.now() + timedelta(seconds=60)
-                logger.warning(f"CoinGecko RATE LIMITED (429) - cooldown 60s, attempting fallbacks for {len(cg_ids)} symbols: {list(symbol_map.values())}")
+                backoff_steps = (120, 300, 900)
+                cooldown_s = backoff_steps[min(self._coingecko_429_streak, len(backoff_steps) - 1)]
+                retry_after_raw = response.headers.get("retry-after") if getattr(response, "headers", None) else None
+                if retry_after_raw is not None:
+                    try:
+                        cooldown_s = max(cooldown_s, min(1800, int(float(retry_after_raw))))
+                    except (TypeError, ValueError):
+                        pass
+                self._coingecko_429_streak += 1
+                self._coingecko_cooldown_until = datetime.now() + timedelta(seconds=cooldown_s)
+                logger.warning(
+                    f"CoinGecko RATE LIMITED (429) - cooldown {cooldown_s}s (streak {self._coingecko_429_streak}), "
+                    f"attempting fallbacks for {len(cg_ids)} symbols: {list(symbol_map.values())}"
+                )
             else:
                 logger.warning(f"CoinGecko API error: {response.status_code}")
 

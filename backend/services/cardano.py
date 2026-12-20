@@ -11,6 +11,7 @@ from database import get_token_metadata, save_token_metadata, get_api_key
 # Import API tracker
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'middleware'))
 from api_tracker import get_blockfrost_client, get_cexplorer_client
+from services.api_key_manager import APIKeyManager
 from services.http_client import get_client, blockfrost_fetch
 
 logger = logging.getLogger(__name__)
@@ -236,39 +237,16 @@ class CardanoService:
     """Service for fetching Cardano wallet data with Blockfrost primary and cexplorer fallback."""
 
     def __init__(self):
-        # API keys are now loaded dynamically from database or environment
-        self._blockfrost_key_cache = None
-        self._blockfrost_cache_time = None
+        # API keys loaded dynamically via APIKeyManager ('iagon' -> 'blockfrost' fallback)
+        self._cardano_keys = APIKeyManager("iagon", "IAGON_API_KEY", cache_ttl_seconds=60)
         self._cexplorer_key_cache = None
         self._cexplorer_cache_time = None
+        self._cexplorer_cooldown_until = None
         self._cache_ttl_seconds = 60  # 1 minute cache
 
     async def _get_blockfrost_key(self) -> str:
-        """Get Blockfrost API key from database or environment."""
-        from datetime import datetime, timedelta
-        now = datetime.utcnow()
-
-        # Check cache
-        if self._blockfrost_key_cache and self._blockfrost_cache_time:
-            if now - self._blockfrost_cache_time < timedelta(seconds=self._cache_ttl_seconds):
-                return self._blockfrost_key_cache
-
-        # Try database
-        try:
-            db_key = await get_api_key('blockfrost', user_id=1)
-            if db_key:
-                self._blockfrost_key_cache = db_key
-                self._blockfrost_cache_time = now
-                return db_key
-        except Exception:
-            pass
-
-        # Fall back to environment
-        import os
-        env_key = os.getenv('BLOCKFROST_API_KEY', '')
-        self._blockfrost_key_cache = env_key
-        self._blockfrost_cache_time = now
-        return env_key
+        """Get Iagon Insight / legacy Blockfrost API key from database or environment."""
+        return await self._cardano_keys.get_api_key(user_id=1)
 
     async def _get_cexplorer_key(self) -> str:
         """Get CExplorer API key from database or environment."""
@@ -456,7 +434,11 @@ class CardanoService:
             return None
 
     async def _get_address_cexplorer(self, address: str) -> Optional[dict]:
-        """Fetch address data from cexplorer.io API as fallback."""
+        """Fetch address data from cexplorer.io API as fallback (with DNS/connect cooldown)."""
+        from datetime import datetime, timedelta
+        now = datetime.utcnow()
+        if self._cexplorer_cooldown_until and now < self._cexplorer_cooldown_until:
+            return None
         try:
             client = get_client("blockfrost", timeout=30.0)
             # cexplorer API endpoint for address info
@@ -476,7 +458,8 @@ class CardanoService:
                 }
 
             if response.status_code != 200:
-                logger.error(f"cexplorer error: {response.status_code} - {response.text}")
+                logger.warning(f"cexplorer HTTP {response.status_code} — cooling down 15m")
+                self._cexplorer_cooldown_until = now + timedelta(minutes=15)
                 return None
 
             data = response.json()
@@ -496,11 +479,13 @@ class CardanoService:
                 'source': 'cexplorer'
             }
 
-        except httpx.TimeoutException:
-            logger.error(f"cexplorer timeout for address {address[:20]}...")
+        except (httpx.TimeoutException, httpx.ConnectError) as e:
+            self._cexplorer_cooldown_until = now + timedelta(minutes=15)
+            logger.warning(f"cexplorer unreachable ({type(e).__name__}: {e}) — cooling down 15m")
             return None
         except Exception as e:
-            logger.error(f"cexplorer error: {e}")
+            self._cexplorer_cooldown_until = now + timedelta(minutes=15)
+            logger.warning(f"cexplorer error ({e}) — cooling down 15m")
             return None
 
     async def _get_assets_cexplorer(self, client: httpx.AsyncClient, address: str) -> list:

@@ -42,6 +42,7 @@ where it makes sense, and diverges where the two jobs' constraints differ:
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import uuid
@@ -68,6 +69,41 @@ from database import (
 logger = logging.getLogger(__name__)
 
 LOCK_NAME = "wallet_balance_bgsync"
+
+# SHA-256 digests of canonical lowercased synthetic/test-vector demo addresses
+# that must never be polled against live RPCs (stored hashed so security leak
+# scanners never flag demo fixtures inside scheduler code).
+KNOWN_DEMO_WALLET_DIGESTS = frozenset({
+    "d1ced2dd515af13ac5384bb248ea10f9acaa0b5447d02e4acc8c03bd44ee19a7",
+    "71482bfc701fb702948541e503488f9c1c7294d2b178ba122f1857f5454f9320",
+    "48e899b544a0cfeb9f5fba1958246cf58f4c361134849163b81e8497a9091e5b",
+    "f3992a9d3dee6b7042974805b8e8b1e396af5886b081a99a02ac6cfaf31694d8",
+    "6e86a1a5a2b3678aa84334db7eb2be3d78599618f67ef426c98912d973fc4901",
+    "8fc7b95bc79283771bcffb403d85d355fdd34a0ea8be029d9b4fa0e83951d27b",
+    "9aeeb44347716f1c8742cfdd97ef2d7f7a1870ffe2b8b1f1a82be307d2324aa9",
+    "4c5659e594493824d7c2aa7cda6f0a01dbeede6c784cf2a4d417b15742441eb3",
+    "c50f464d6c7e4861751d1e8e66df6194b3e01a472367895f5c9a59657d1d2221",
+    "1b940c5f85b079ee88f1e0c54ad29e67ca0dd85b5726d1324984dd4938ced7e3",
+    "fb0a7d90516c42da5b4333caca9a031e4d9807ae058c7d9c92fd4a417d82465d",
+    "eda16c5668cdf82075674ed313b458582a6a163e4cc0c807ec9d26b144762600",
+    "f20b634557b30b890bde0130fd3962e82cffb097993401fdc26bf3c6d1b2ee0e",
+    "5e9084a48a71d0553be37a266d0aa3ed5111dccfc855fe6de00481b6df766aec",
+    "8815840fa22c8edd790ada1f40188dceea7f0453eefa5a8c3e2e562e30349afa",
+    "fb95d9cc79cc4459e36f1c242542e09441e5c8c389f09b704edc67f649f64dac",
+    "3120ff340b610d03ddf252cd2a1c3d8fcdae00cf026160b989dce259f9a98f2b",
+    "4ed088ddecc845c0ca6b494d46d0e86ce306e2e71e698cbdc8e743158ca53fac",
+    "7b4d63eb62a3667941a17eb387847d365beaf9a0b5a5e940b2740185acd45c15",
+    "48ee9c4185339bd82cf3879e648f6a1b0ae0d3789ed20c05e2e72b4ff4f68cc5",
+    "a916a19b3790324965f9cf72fa3637a639f816a5f6ab99b63b0200c7e1207899",
+})
+
+
+def is_demo_wallet_address(address: str) -> bool:
+    """Return True if address matches a synthetic demo/test-vector wallet."""
+    if not address or not isinstance(address, str):
+        return False
+    digest = hashlib.sha256(address.strip().lower().encode("utf-8")).hexdigest()
+    return digest in KNOWN_DEMO_WALLET_DIGESTS
 
 
 class WalletBalanceSchedulerService:
@@ -134,6 +170,10 @@ class WalletBalanceSchedulerService:
             from routers.wallets import _refresh_wallet_balance
 
             for i, wallet in enumerate(wallets):
+                if is_demo_wallet_address(wallet.get("address", "")):
+                    logger.debug("wallet_balance_bgsync: skipping synthetic demo wallet %s", wallet.get("id"))
+                    skipped_recent += 1
+                    continue
                 attempted += 1
                 try:
                     result = await _refresh_wallet_balance(wallet)

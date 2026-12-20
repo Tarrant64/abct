@@ -172,6 +172,70 @@ _iagon_quota_state: Dict[str, Optional[int]] = {
     "ratelimit_limit": None,
     "ratelimit_remaining": None,
 }
+_IAGON_AUTH_COOLDOWN_S = 60.0
+_iagon_auth_failure: Dict[str, Optional[float]] = {
+    "until": None,
+    "key_hash": None,
+    "status": None,
+}
+
+
+def _auth_key_fingerprint(headers: Optional[Dict[str, str]]) -> str:
+    """Short non-reversible fingerprint of the Cardano API key header."""
+    import hashlib
+    raw = (headers or {}).get("project_id", "") if isinstance(headers, dict) else ""
+    return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()[:12]
+
+
+def record_iagon_auth_error(status_code: int, headers: Optional[Dict[str, str]] = None, cooldown_s: float = _IAGON_AUTH_COOLDOWN_S) -> bool:
+    """Record an Iagon Insight HTTP 402/403 auth/credit error.
+
+    Returns True the first time a cooldown window opens for this key (so callers
+    log a single actionable warning instead of flooding logs per wallet).
+    """
+    now = _bf_monotonic()
+    fp = _auth_key_fingerprint(headers)
+    already_open = (
+        _iagon_auth_failure["until"] is not None
+        and now < _iagon_auth_failure["until"]
+        and _iagon_auth_failure["key_hash"] == fp
+    )
+    _iagon_auth_failure["until"] = now + cooldown_s
+    _iagon_auth_failure["key_hash"] = fp
+    _iagon_auth_failure["status"] = status_code
+    return not already_open
+
+
+def is_iagon_auth_in_cooldown(headers: Optional[Dict[str, str]] = None) -> bool:
+    """Return True if the same API key recently hit HTTP 402/403 within the cooldown window."""
+    until = _iagon_auth_failure["until"]
+    if until is None:
+        return False
+    if _bf_monotonic() >= until:
+        return False
+    return _iagon_auth_failure["key_hash"] == _auth_key_fingerprint(headers)
+
+
+def clear_iagon_auth_cooldown() -> None:
+    """Reset the auth cooldown state (called on HTTP 200 or in tests)."""
+    _iagon_auth_failure["until"] = None
+    _iagon_auth_failure["key_hash"] = None
+    _iagon_auth_failure["status"] = None
+
+
+def _parse_retry_after(response: httpx.Response, default_delay: float) -> float:
+    """Parse Retry-After seconds header (clamped 1..60s) when present on HTTP 429."""
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return default_delay
+    raw = headers.get("retry-after")
+    if raw is None:
+        return default_delay
+    try:
+        parsed = float(raw)
+        return max(1.0, min(60.0, parsed))
+    except (TypeError, ValueError):
+        return default_delay
 
 
 def record_iagon_headers(headers) -> None:
@@ -268,15 +332,18 @@ async def blockfrost_fetch(
                 path, method=method, timeout=timeout, **kwargs
             )
             record_iagon_headers(getattr(response, 'headers', None))
+        if response.status_code == 200:
+            clear_iagon_auth_cooldown()
         if response.status_code != 429:
             return response
         _blockfrost_stats["throttled_429"] += 1
         _blockfrost_bucket.penalize()
         if attempt < _BLOCKFROST_429_RETRIES:
+            sleep_for = _parse_retry_after(response, backoff)
             logger.debug(
-                f"Blockfrost 429 for {path} — retrying in {backoff:.1f}s"
+                f"Blockfrost 429 for {path} — retrying in {sleep_for:.1f}s"
             )
-            await _bf_sleep(backoff)
+            await _bf_sleep(sleep_for)
             backoff *= 2
     return response
 
