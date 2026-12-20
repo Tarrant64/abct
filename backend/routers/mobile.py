@@ -2837,24 +2837,41 @@ async def get_mobile_price_chart(
         if stock_row:
             days_map = {"1h": 5, "24h": 5, "1d": 5, "7d": 10, "30d": 40, "90d": 95, "1y": 365, "all": 1825}
             bars = await get_stock_price_history(symbol, days_map.get(range, 10))
-            if len(bars) < 5:
+            if len([b for b in bars if (b.get("close") if b.get("close") is not None else b.get("last_price")) is not None]) < 5:
                 from services.stock_data import stock_data_service
                 await stock_data_service.backfill_history(
                     symbol, stock_row.get("asset_class") or "stock",
                     days=days_map.get(range, 10) + 40)
                 bars = await get_stock_price_history(symbol, days_map.get(range, 10))
             if bars:
-                formatted_data = [{
-                    "timestamp": int(datetime.strptime(b["trade_date"], "%Y-%m-%d")
-                                     .replace(tzinfo=timezone.utc).timestamp()),
-                    "open": round(float(b.get("open") or b["close"]), 6),
-                    "high": round(float(b.get("high") or b["close"]), 6),
-                    "low": round(float(b.get("low") or b["close"]), 6),
-                    "close": round(float(b["close"]), 6),
-                    "volume": int(b.get("volume") or 0),
-                } for b in bars]
-                chart_source = "Personal BYOK (stock engine)"
-                logger.info(f"Fetched {len(formatted_data)} daily bars from stock history for {symbol}")
+                parsed_bars = []
+                for b in bars:
+                    raw_close = b.get("close") if b.get("close") is not None else b.get("last_price")
+                    if raw_close is None:
+                        continue
+                    try:
+                        close_val = float(raw_close)
+                    except (TypeError, ValueError):
+                        continue
+                    if close_val <= 0:
+                        continue
+                    open_val = float(b["open"]) if b.get("open") is not None else close_val
+                    high_val = float(b["high"]) if b.get("high") is not None else close_val
+                    low_val = float(b["low"]) if b.get("low") is not None else close_val
+                    vol_val = int(float(b["volume"])) if b.get("volume") is not None else 0
+                    parsed_bars.append({
+                        "timestamp": int(datetime.strptime(b["trade_date"], "%Y-%m-%d")
+                                         .replace(tzinfo=timezone.utc).timestamp()),
+                        "open": round(open_val, 6),
+                        "high": round(high_val, 6),
+                        "low": round(low_val, 6),
+                        "close": round(close_val, 6),
+                        "volume": vol_val,
+                    })
+                if parsed_bars:
+                    formatted_data = parsed_bars
+                    chart_source = "Personal BYOK (stock engine)"
+                    logger.info(f"Fetched {len(formatted_data)} daily bars from stock history for {symbol}")
     except Exception as e:
         logger.warning(f"Stock history chart path failed for {symbol}: {e}")
 

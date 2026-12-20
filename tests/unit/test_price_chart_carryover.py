@@ -127,6 +127,42 @@ async def test_mobile_chart_manual_stock_skips_coingecko(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mobile_chart_manual_stock_skips_null_close_rows(monkeypatch):
+    import routers.mobile as mobile_mod
+    import database as db_mod
+
+    monkeypatch.setattr(mobile_mod, "get_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(mobile_mod, "set_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        db_mod,
+        "get_manual_stock_by_symbol",
+        AsyncMock(return_value={"symbol": "BITW", "asset_class": "etf"}),
+    )
+    bars = [
+        {"trade_date": "2026-11-24", "open": 30.0, "high": 31.0, "low": 29.0, "close": 30.2, "volume": 100.0},
+        {"trade_date": "2026-11-25", "open": 30.2, "high": 30.8, "low": 29.9, "close": 30.5, "volume": 150.0},
+        {"trade_date": "2026-11-26", "open": None, "high": None, "low": None, "close": None, "volume": None, "last_price": None},
+        {"trade_date": "2026-11-27", "open": None, "high": None, "low": None, "close": None, "volume": None, "last_price": 30.7},
+        {"trade_date": "2026-12-16", "open": None, "high": None, "low": None, "close": 30.1, "volume": None},
+        {"trade_date": "2026-12-17", "open": 30.0, "high": 30.4, "low": 29.8, "close": 30.17, "volume": 200.0},
+        {"trade_date": "2026-12-18", "open": 30.1, "high": 30.5, "low": 29.9, "close": 30.4, "volume": 210.0},
+    ]
+    monkeypatch.setattr(db_mod, "get_stock_price_history", AsyncMock(return_value=bars))
+    cg_spy = AsyncMock(return_value=[[1700000000000, 1, 1, 1, 1]])
+    monkeypatch.setattr(mobile_mod, "fetch_ohlcv_coingecko", cg_spy)
+    monkeypatch.setattr(
+        mobile_mod.pricing_service,
+        "get_all_tracked_prices",
+        AsyncMock(return_value={"BITW": {"usd": 30.4, "usd_24h_change": 0.7}}),
+    )
+
+    res = await mobile_mod.get_mobile_price_chart(symbol="BITW", user_id=1, range="1y", interval=None)
+    assert cg_spy.await_count == 0
+    assert res["data_points"] == 6
+    assert [p["close"] for p in res["ohlcv_data"]] == [30.2, 30.5, 30.7, 30.1, 30.17, 30.4]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "rng,expected_params",
     [
