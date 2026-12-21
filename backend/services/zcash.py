@@ -12,6 +12,10 @@ logger = logging.getLogger(__name__)
 # Blockchair ZCash API base URL (free, no key required)
 BLOCKCHAIR_ZEC_BASE_URL = "https://api.blockchair.com/zcash"
 
+# ZecBlock API base URL (free, no key required), used when Blockchair fails
+# or its free quota is used up. Docs: https://zecblock.com/docs
+ZECBLOCK_BASE_URL = "https://api.zecblock.com/v1"
+
 # Valid ZCash transparent address prefixes:
 #   t1 - Transparent P2PKH addresses (35 chars total)
 #   t3 - Transparent P2SH addresses (35 chars total)
@@ -28,6 +32,7 @@ class ZCashService:
 
     def __init__(self):
         self.base_url = BLOCKCHAIR_ZEC_BASE_URL
+        self.fallback_url = ZECBLOCK_BASE_URL
 
     def validate_address(self, address: str) -> bool:
         """
@@ -46,6 +51,63 @@ class ZCashService:
         return bool(_ZEC_TRANSPARENT_REGEX.match(address))
 
     async def get_address_info(self, address: str) -> Optional[dict]:
+        """
+        Get address information including ZEC balance.
+        Tries Blockchair first and falls back to ZecBlock when Blockchair
+        is rate limited, erroring or unreachable.
+
+        Returns:
+            Dict with balance data or None on failure.
+        """
+        if not self.validate_address(address):
+            logger.error(f"Invalid ZCash transparent address format: {address[:20]}...")
+            return None
+
+        info = await self._get_address_info_blockchair(address)
+        if info is None:
+            info = await self._get_address_info_zecblock(address)
+        return info
+
+    async def _get_address_info_zecblock(self, address: str) -> Optional[dict]:
+        """
+        Get address balance from the ZecBlock API (no authentication required).
+        Amounts are zatoshi decimal strings.
+        """
+        try:
+            client = get_client("zecblock_zec", timeout=30.0)
+            response = await client.get(
+                f"{self.fallback_url}/addresses/{address}",
+                params={'limit': 1}
+            )
+
+            if response.status_code != 200:
+                logger.error(f"ZecBlock ZEC error: {response.status_code} - {response.text[:200]}")
+                return None
+
+            address_info = response.json().get('data') or {}
+            if address_info.get('address') != address:
+                logger.error(f"No data returned from ZecBlock for ZCash address: {address[:20]}...")
+                return None
+
+            balance_satoshis = int(address_info.get('balanceZat', address_info.get('balance', 0)))
+            balance_zec = balance_satoshis / 100_000_000
+
+            return {
+                'address': address,
+                'balance_zec': f"{balance_zec:.8f}",
+                'balance_satoshis': str(balance_satoshis),
+                'tx_count': address_info.get('txCount', 0),
+                'source': 'zecblock'
+            }
+
+        except httpx.TimeoutException:
+            logger.error(f"ZecBlock ZEC timeout for address {address[:20]}...")
+            return None
+        except Exception as e:
+            logger.error(f"ZecBlock ZEC error: {e}")
+            return None
+
+    async def _get_address_info_blockchair(self, address: str) -> Optional[dict]:
         """
         Get address information including ZEC balance.
         Uses Blockchair's free API (no authentication required).
